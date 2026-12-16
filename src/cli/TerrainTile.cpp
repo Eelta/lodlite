@@ -121,6 +121,8 @@ namespace {
 			cfg.size = uint32_t(a.size);
 		if (!a.normalDetail)
 			cfg.normalStrength = 0;
+		if (!a.terrainVertexColors)
+			cfg.vertexColorStrength = 0;
 		// Sums over pixels. Luminance in sRGB values (Rec. 709 weights) for mean / contrast. Log
 		// luminance (linear light) of pixels drawn mostly from PBR textures for the tone curve
 		// theirs = k * ours^g whose mean and spread match (moment matching; a regression would

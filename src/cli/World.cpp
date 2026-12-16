@@ -123,6 +123,7 @@ namespace {
 			cfg.autoLod.enabled = a.autoLod;
 			cfg.lodPickFit = a.lodPickFit;
 			terrainCfg.threads = a.threads;
+			terrainCfg.bake.vertexColorStrength = a.terrainVertexColors ? 1.0f : 0.0f;
 			terrainCfg.defaultDiffuse = mo2.iniSetting("Landscape", "sDefaultLandDiffuseTexture");
 			terrainCfg.defaultNormal = mo2.iniSetting("Landscape", "sDefaultLandNormalTexture");
 			sharedKey = lod::worldLodSharedKey(assets, names, cfg,

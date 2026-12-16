@@ -75,7 +75,7 @@ class Lodlite(mobase.IPluginTool):
         return "Updates lodlite's distant LOD from the load order before the game starts (and from the Tools menu)."
 
     def version(self) -> mobase.VersionInfo:
-        return mobase.VersionInfo(0, 5, 1, mobase.ReleaseType.ALPHA)
+        return mobase.VersionInfo(0, 5, 2, mobase.ReleaseType.ALPHA)
 
     def displayName(self) -> str:
         return "lodlite: Update LOD"
@@ -92,10 +92,23 @@ class Lodlite(mobase.IPluginTool):
                                  "skse64_loader.exe;SkyrimSE.exe"),
             mobase.PluginSetting("output_mod", "The mod that receives the LOD; uncheck it to disable lodlite", "lodlite - Output"),
             mobase.PluginSetting("runtime_mod", "The SKSE runtime mod (lodlite.dll) paired with the output mod", "lodlite"),
+            mobase.PluginSetting(
+                "terrain_vertex_colors",
+                "Bake landscape vertex colors (LAND VCLR) into terrain LOD textures (disable if a mod or shader disables landscape vertex colors in game)",
+                True,
+            ),
         ]
 
     def _setting(self, key: str):
         return self._org.pluginSetting(self.name(), key)
+
+    def _bool_setting(self, key: str, default: bool = True) -> bool:
+        val = self._setting(key)
+        if isinstance(val, bool):
+            return val
+        if isinstance(val, str):
+            return val.strip().lower() not in ("0", "false", "no", "off")
+        return default if val is None else bool(val)
 
     def _parent(self):
         return self._window or QApplication.activeWindow()
@@ -236,6 +249,8 @@ class Lodlite(mobase.IPluginTool):
                     args += ["--skyrim-ini", skyrim_ini]
         except Exception:
             pass
+        if not self._bool_setting("terrain_vertex_colors", True):
+            args += ["--terrain-vertex-colors", "0"]
         if force:
             args += ["--force", "1"]
         return self._build(cli, args, out_dir, Path(self._org.basePath()) / "logs" / "lodlite.log", for_launch)
