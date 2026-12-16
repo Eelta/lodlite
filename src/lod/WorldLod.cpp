@@ -334,8 +334,13 @@ WorldLodStats buildWorldLod(const WorldLodInputs& in, const WorldLodConfig& cfg,
 	// Dynamic / animated / quest-switched refs: written to lodlite\<world>.dynamic and omitted from
 	// static BTO chunks + MidRing so animated or toggled objects never draw a frozen duplicate.
 	DynamicSelection dynamicSel;
-	if (in.dynamicModels)
-		dynamicSel = collectDynamicRefs(model, *world, merged, in.lodModels, *in.dynamicModels, *in.assets);
+	if (in.dynamicModels) {
+		try {
+			dynamicSel = collectDynamicRefs(model, *world, merged, in.lodModels, *in.dynamicModels, *in.assets);
+		} catch (const std::exception& e) {
+			throw std::runtime_error(std::format("dynamic LOD scan ({}): {}", world->editorId, e.what()));
+		}
+	}
 	const std::unordered_set<uint32_t>* dynExcl = dynamicSel.staticExclusions.empty() ? nullptr : &dynamicSel.staticExclusions;
 	// Refs drawn in -LargeRef shapes: the mid ring's, or the engine's large refs.
 	const std::unordered_set<uint32_t> ring = cfg.largeRefs == LargeRefMode::Ring ? ringRefs(model, *world, dynExcl) : std::unordered_set<uint32_t>{};

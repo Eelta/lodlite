@@ -177,6 +177,7 @@ std::string Material::key() const
 
 std::optional<std::vector<Mesh>> readMeshes(const std::vector<uint8_t>& bytes)
 {
+	try {
 	NifFile nif;
 	if (!load(bytes, nif))
 		return std::nullopt;
@@ -224,6 +225,9 @@ std::optional<std::vector<Mesh>> readMeshes(const std::vector<uint8_t>& bytes)
 		out.push_back(std::move(m));
 	}
 	return out;
+	} catch (...) {
+		return std::nullopt;
+	}
 }
 
 std::vector<uint8_t> writeObjectLod(const std::vector<LodShape>& shapes, const std::array<float, 3>& corner, float kScale, uint32_t segmentCount)
@@ -380,6 +384,7 @@ std::vector<uint8_t> writeStaticModel(const std::vector<LodShape>& shapes, const
 
 std::optional<ObjectLodInfo> inspectObjectLod(const std::vector<uint8_t>& bytes)
 {
+	try {
 	NifFile nif;
 	if (!load(bytes, nif))
 		return std::nullopt;
@@ -417,11 +422,15 @@ std::optional<ObjectLodInfo> inspectObjectLod(const std::vector<uint8_t>& bytes)
 		info.shapes.push_back(std::move(s));
 	}
 	return info;
+	} catch (...) {
+		return std::nullopt;
+	}
 }
 
 NifAnimationInfo inspectAnimation(const std::vector<uint8_t>& bytes)
 {
 	NifAnimationInfo info;
+	try {
 	NifFile nif;
 	if (!load(bytes, nif))
 		return info;
@@ -473,6 +482,9 @@ NifAnimationInfo inspectAnimation(const std::vector<uint8_t>& bytes)
 		info.diagonal = std::sqrt(dx * dx + dy * dy + dz * dz);
 	}
 	return info;
+	} catch (...) {
+		return NifAnimationInfo{};
+	}
 }
 
 std::string dump(const std::vector<uint8_t>& bytes, size_t maxBlocks)

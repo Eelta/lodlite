@@ -35,6 +35,8 @@ std::optional<Bsa> Bsa::open(const std::filesystem::path& path)
 	a.embedNames_ = flags & kEmbedNames;
 	const bool defaultCompressed = flags & kCompressed;
 	const size_t folderRecSize = a.version_ == 105 ? 24 : 16;
+	if (folders > (b.size() - 36) / folderRecSize || files > b.size() / 16)
+		return std::nullopt;
 
 	std::vector<uint32_t> counts(folders);
 	size_t off = 36;
@@ -51,8 +53,12 @@ std::optional<Bsa> Bsa::open(const std::filesystem::path& path)
 		if (off >= b.size())
 			return std::nullopt;
 		const uint8_t len = b[off];  // includes the terminating zero
+		if (1 + size_t(len) > b.size() - off)
+			return std::nullopt;
 		std::string folder(reinterpret_cast<const char*>(b.data() + off + 1), len ? len - 1 : 0);
 		off += 1 + len;
+		if (counts[i] > (b.size() - off) / 16)
+			return std::nullopt;
 		for (uint32_t k = 0; k < counts[i]; ++k, off += 16) {
 			uint32_t size = rd<uint32_t>(b, off + 8);
 			const bool toggled = size & kToggleCompressed;
@@ -82,34 +88,47 @@ std::optional<std::vector<uint8_t>> Bsa::read(const std::string& normalized) con
 	auto b = file_.bytes();
 	size_t off = it->second.offset;
 	size_t size = it->second.size;
-	if (off + size > b.size())
+	if (off > b.size() || size > b.size() - off)
 		return std::nullopt;
 	if (embedNames_) {
-		const size_t n = 1 + b[off];
+		if (size == 0)
+			return std::nullopt;
+		const size_t n = 1 + size_t(b[off]);
+		if (n > size)
+			return std::nullopt;
 		off += n;
 		size -= n;
 	}
-	if (!it->second.compressed)
-		return std::vector<uint8_t>(b.begin() + off, b.begin() + off + size);
-	const uint32_t original = rd<uint32_t>(b, off);
-	std::vector<uint8_t> out(original);
-	const uint8_t* src = b.data() + off + 4;
-	const size_t srcSize = size - 4;
-	if (version_ == 104) {
-		uLongf len = original;
-		if (uncompress(out.data(), &len, src, static_cast<uLong>(srcSize)) != Z_OK || len != original)
+	constexpr uint32_t kMaxEntryBytes = 512u * 1024u * 1024u;
+	try {
+		if (!it->second.compressed)
+			return std::vector<uint8_t>(b.begin() + off, b.begin() + off + size);
+		if (size < 4)
+			return std::nullopt;
+		const uint32_t original = rd<uint32_t>(b, off);
+		if (original > kMaxEntryBytes)
+			return std::nullopt;
+		std::vector<uint8_t> out(original);
+		const uint8_t* src = b.data() + off + 4;
+		const size_t srcSize = size - 4;
+		if (version_ == 104) {
+			uLongf len = original;
+			if (uncompress(out.data(), &len, src, static_cast<uLong>(srcSize)) != Z_OK || len != original)
+				return std::nullopt;
+			return out;
+		}
+		LZ4F_dctx* ctx = nullptr;
+		if (LZ4F_isError(LZ4F_createDecompressionContext(&ctx, LZ4F_VERSION)))
+			return std::nullopt;
+		size_t dstSize = original, srcLeft = srcSize;
+		const size_t r = LZ4F_decompress(ctx, out.data(), &dstSize, src, &srcLeft, nullptr);
+		LZ4F_freeDecompressionContext(ctx);
+		if (LZ4F_isError(r) || dstSize != original)
 			return std::nullopt;
 		return out;
+	} catch (const std::bad_alloc&) {
+		return std::nullopt;
 	}
-	LZ4F_dctx* ctx = nullptr;
-	if (LZ4F_isError(LZ4F_createDecompressionContext(&ctx, LZ4F_VERSION)))
-		return std::nullopt;
-	size_t dstSize = original, srcLeft = srcSize;
-	const size_t r = LZ4F_decompress(ctx, out.data(), &dstSize, src, &srcLeft, nullptr);
-	LZ4F_freeDecompressionContext(ctx);
-	if (LZ4F_isError(r) || dstSize != original)
-		return std::nullopt;
-	return out;
 }
 
 }

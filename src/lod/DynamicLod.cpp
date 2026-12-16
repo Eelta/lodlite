@@ -187,9 +187,12 @@ const std::vector<uint32_t>& DynamicModelIndex::copyCrcs(const std::string& mesh
 			return it->second;
 	}
 	std::vector<uint32_t> crcs;
-	assets.forEachCopy(meshPath, [&](const std::vector<uint8_t>& b) {
-		crcs.push_back(static_cast<uint32_t>(crc32(0, b.data(), static_cast<uInt>(b.size()))));
-	});
+	try {
+		assets.forEachCopy(meshPath, [&](const std::vector<uint8_t>& b) {
+			crcs.push_back(static_cast<uint32_t>(crc32(0, b.data(), static_cast<uInt>(b.size()))));
+		});
+	} catch (...) {
+	}
 	std::lock_guard lock(cache_->mutex);
 	return cache_->crc.try_emplace(meshPath, std::move(crcs)).first->second;
 }
@@ -230,8 +233,11 @@ nif::NifAnimationInfo DynamicModelIndex::inspect(const std::string& meshPath, co
 			return it->second;
 	}
 	nif::NifAnimationInfo info;
-	if (auto bytes = assets.read(key))
-		info = nif::inspectAnimation(*bytes);
+	try {
+		if (auto bytes = assets.read(key))
+			info = nif::inspectAnimation(*bytes);
+	} catch (...) {
+	}
 	std::lock_guard lock(cache_->mutex);
 	return cache_->anim.try_emplace(key, info).first->second;
 }
