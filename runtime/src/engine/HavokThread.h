@@ -2,8 +2,11 @@
 // Havok's per-thread memory for a thread we create. Havok allocates through a memory router kept
 // in a TLS slot (hkMemoryRouter::GetInstance), which only the engine's own threads set up; a NIF
 // with havok data (bhkCompressedMeshShapeData) loaded on a thread without one crashes (0.3.0).
-// The setup is the engine's own, as in its "hkgpJobsQueue" thread (0x140F9CC80 in 1.6.1170):
-// router constructor, hkMemorySystem::ThreadInit, hkBaseSystem::initThread; the reverse on exit.
+// Every native Skyrim thread uses bhkThreadMemoryRouter (REL::ID 79336/79337, size 0x258), which
+// wraps bhkThreadMemorySource in a per-thread hkThreadMemory front-end and registers under the
+// engine's Havok thread-init spinlock. Without hkThreadMemory, cross-thread frees mismatch
+// bhkThreadMemorySource's small-block buckets (224/384/448 vs hkThreadMemory's 256/512) and
+// corrupt the pool.
 
 #include <cstddef>
 
@@ -22,8 +25,8 @@ public:
 	[[nodiscard]] bool ok() const { return ok_; }
 
 private:
-	alignas(16) std::byte router_[0x100];  // hkMemoryRouter is 0x78; the engine gives it 0x88 on the stack
-	bool initialized_ = false;  // ThreadInit ran here (undone on exit)
+	alignas(16) std::byte storage_[0x260]{};  // bhkThreadMemoryRouter (0x258 bytes: hkThreadMemory + hkMemoryRouter)
+	bool initialized_ = false;                // bhkThreadMemoryRouter ctor ran here (dtor runs on exit)
 	bool ok_ = false;
 };
 

@@ -3,15 +3,9 @@
 namespace lodlite::engine {
 
 namespace {
-	using Flags = RE::hkMemorySystem::Flags;
-	constexpr auto kAll = RE::hkMemorySystem::FlagBits::kAll;
-
-	RE::hkMemoryRouter* constructRouter(void* a_storage)
-	{
-		using Fn = RE::hkMemoryRouter*(void*);
-		static REL::Relocation<Fn*> fn{ REL::ID(57052) };  // hkMemoryRouter::hkMemoryRouter
-		return fn(a_storage);
-	}
+	constexpr std::size_t kRouterOffset = 0x1C0;
+	constexpr std::uint32_t kDefaultStackSize = 0x5000;
+	constexpr std::uint32_t kInitAllFlags = 3;  // hkMemorySystem::FlagBits::kAll
 
 	RE::hkMemorySystem* memorySystem()
 	{
@@ -20,18 +14,18 @@ namespace {
 		return fn();
 	}
 
-	void initThread(RE::hkMemoryRouter* a_router)
+	void* constructThreadMemoryRouter(void* a_storage, const RE::BSFixedString* a_name, std::uint32_t a_stackSize, bool a_deferInit, std::uint32_t a_flags)
 	{
-		using Fn = std::int64_t(RE::hkMemoryRouter*);
-		static REL::Relocation<Fn*> fn{ REL::ID(57711) };  // hkBaseSystem::initThread: router into TLS, per-thread data
-		fn(a_router);
+		using Fn = void*(void*, const RE::BSFixedString*, std::uint32_t, bool, std::uint32_t);
+		static REL::Relocation<Fn*> fn{ REL::ID(79336) };  // bhkThreadMemoryRouter::ctor (1.6.1170 0x140EDAFA0)
+		return fn(a_storage, a_name, a_stackSize, a_deferInit, a_flags);
 	}
 
-	void quitThread()
+	void destroyThreadMemoryRouter(void* a_storage)
 	{
-		using Fn = std::int64_t();
-		static REL::Relocation<Fn*> fn{ REL::ID(57712) };  // hkBaseSystem::quitThread
-		fn();
+		using Fn = void(void*);
+		static REL::Relocation<Fn*> fn{ REL::ID(79337) };  // bhkThreadMemoryRouter::dtor (1.6.1170 0x140EDB130)
+		fn(a_storage);
 	}
 }
 
@@ -41,28 +35,24 @@ HavokThreadScope::HavokThreadScope(const char* a_name)
 		ok_ = true;
 		return;
 	}
-	auto* system = memorySystem();
-	if (!system) {
-		logger::error("havok: no memory system yet, {} gets no router", a_name);
+	if (!memorySystem()) {
+		logger::error("havok: no memory system yet, {} gets no router", a_name ? a_name : "");
 		return;
 	}
-	auto* router = constructRouter(router_);
-	system->ThreadInit(*router, a_name, Flags(kAll));
+	const RE::BSFixedString name(a_name ? a_name : "");
+	constructThreadMemoryRouter(storage_, &name, kDefaultStackSize, false, kInitAllFlags);
 	initialized_ = true;
-	initThread(router);
-	ok_ = RE::hkMemoryRouter::GetInstancePtr() == router;
+	auto* expected = reinterpret_cast<RE::hkMemoryRouter*>(storage_ + kRouterOffset);
+	ok_ = RE::hkMemoryRouter::GetInstancePtr() == expected;
 	if (!ok_)
-		logger::error("havok: router for {} not in the TLS slot after initThread", a_name);
+		logger::error("havok: router for {} not in the TLS slot after bhkThreadMemoryRouter init", a_name ? a_name : "");
 }
 
 HavokThreadScope::~HavokThreadScope()
 {
 	if (!initialized_)
 		return;
-	if (ok_)
-		quitThread();  // needs the router in the TLS slot
-	if (auto* system = memorySystem())
-		system->ThreadQuit(*reinterpret_cast<RE::hkMemoryRouter*>(router_), Flags(kAll));
+	destroyThreadMemoryRouter(storage_);
 }
 
 }
