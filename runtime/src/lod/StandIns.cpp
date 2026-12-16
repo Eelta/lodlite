@@ -1,0 +1,163 @@
+#include "lod/StandIns.h"
+
+#include "engine/Frame.h"
+
+#include <cctype>
+#include <chrono>
+#include <fstream>
+#include <sstream>
+#include <string>
+#include <unordered_map>
+#include <unordered_set>
+
+namespace lodlite::lod
+{
+	namespace
+	{
+		constexpr float kCellSize = 4096.0f;
+		// First line of the list lodlite_cli writes (src/lod/StandIns.h, kStandInListHeader).
+		constexpr std::string_view kListHeader = "lodlite standins 1";
+
+		std::string lower(std::string_view s)
+		{
+			std::string r(s);
+			for (auto& c : r)
+				c = static_cast<char>(std::tolower(static_cast<unsigned char>(c)));
+			return r;
+		}
+
+		std::uint64_t cellKey(std::int32_t x, std::int32_t y)
+		{
+			return (std::uint64_t{ static_cast<std::uint32_t>(x) } << 32) | static_cast<std::uint32_t>(y);
+		}
+
+		// Cells with a stand-in per world (editor ID, lower case), read when the world's first
+		// cell loads. Main thread only (cell tasks).
+		class CellLists
+		{
+		public:
+			bool has(std::string_view world, std::int32_t x, std::int32_t y)
+			{
+				const std::string key = lower(world);
+				auto it = worlds_.find(key);
+				if (it == worlds_.end())
+					it = worlds_.emplace(key, read(world)).first;
+				return it->second.contains(cellKey(x, y));
+			}
+
+		private:
+			static std::unordered_set<std::uint64_t> read(std::string_view world)
+			{
+				std::unordered_set<std::uint64_t> cells;
+				const std::string path = std::format("Data\\lodlite\\{}.standins", world);
+				std::ifstream in(path);
+				std::string header;
+				if (!in || !std::getline(in, header)) {
+					logger::info("stand-ins: no list for {}", world);
+					return cells;
+				}
+				if (header.ends_with('\r'))
+					header.pop_back();
+				if (header != kListHeader) {
+					logger::warn("stand-ins: {} starts with \"{}\", expected \"{}\" (built by another lodlite version): none for {}", path, header, kListHeader, world);
+					return cells;
+				}
+				std::size_t bad = 0;
+				for (std::string line; std::getline(in, line);) {
+					std::istringstream s(line);
+					std::int32_t x, y;
+					if (s >> x >> y)
+						cells.insert(cellKey(x, y));
+					else if (line.find_first_not_of(" \t\r") != std::string::npos)
+						++bad;
+				}
+				logger::info("stand-ins: {} cells listed for {}{}", cells.size(), world, bad ? std::format(" ({} unreadable lines skipped)", bad) : "");
+				return cells;
+			}
+
+			std::unordered_map<std::string, std::unordered_set<std::uint64_t>> worlds_;
+		};
+
+		CellLists lists;
+
+		// lodlite_cli names the model's root this way (writeStandInModels).
+		std::string nodeName(std::string_view world, std::int32_t x, std::int32_t y)
+		{
+			return std::format("lodlite standin {} {},{}", world, x, y);
+		}
+
+		bool attached(RE::NiNode& cell3D, const std::string& name)
+		{
+			for (auto& child : cell3D.GetChildren())
+				if (child && _stricmp(child->name.c_str(), name.c_str()) == 0)
+					return true;
+			return false;
+		}
+
+		void attach(RE::FormID cellId)
+		{
+			auto* cell = RE::TESForm::LookupByID<RE::TESObjectCELL>(cellId);
+			if (!cell || !cell->IsExteriorCell())
+				return;
+			auto& data = cell->GetRuntimeData();
+			const auto* xy = cell->GetCoordinates();
+			RE::NiNode* cell3D = data.loadedData ? data.loadedData->cell3D.get() : nullptr;
+			const char* world = data.worldSpace ? data.worldSpace->GetFormEditorID() : nullptr;
+			if (!xy || !cell3D || !world || !*world || !lists.has(world, xy->cellX, xy->cellY))
+				return;
+			const std::string name = nodeName(world, xy->cellX, xy->cellY);
+			if (attached(*cell3D, name))
+				return;
+
+			const auto t0 = std::chrono::steady_clock::now();
+			const std::string path = std::format("lodlite\\standins\\{}\\{}.{}.nif", world, xy->cellX, xy->cellY);
+			RE::NiPointer<RE::NiNode> model;
+			const RE::BSModelDB::DBTraits::ArgsType args{};
+			if (RE::BSModelDB::Demand(path.c_str(), model, args) != RE::BSResource::ErrorCode::kNone || !model) {
+				logger::warn("stand-ins: cannot load meshes\\{}", path);
+				return;
+			}
+			// A copy: the model database keeps the loaded one for the next time the cell loads.
+			RE::NiPointer<RE::NiObject> copy(model->Clone());
+			RE::NiNode* node = copy ? copy->AsNode() : nullptr;
+			if (!node)
+				return;
+			// The model's origin is the cell centre at height 0 (standInOrigin).
+			RE::NiTransform at;
+			at.translate = { (xy->cellX + 0.5f) * kCellSize, (xy->cellY + 0.5f) * kCellSize, 0.0f };
+			node->local = cell3D->world.Invert() * at;
+			cell3D->AttachChild(node, false);  // appended: the cell node's own children keep their slots
+			RE::NiUpdateData update{};
+			node->Update(update);
+			logger::info("stand-ins: {} {},{} attached ({:.1f} ms)", world, xy->cellX, xy->cellY,
+				std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t0).count());
+		}
+
+		class CellLoaded final : public RE::BSTEventSink<RE::TESCellFullyLoadedEvent>
+		{
+		public:
+			RE::BSEventNotifyControl ProcessEvent(const RE::TESCellFullyLoadedEvent* a_event, RE::BSTEventSource<RE::TESCellFullyLoadedEvent>*) override
+			{
+				// Sent by the cell loader, on whichever thread finished the cell: the scene graph
+				// is changed from the main thread, with the cell looked up again there.
+				if (a_event && a_event->cell && a_event->cell->IsExteriorCell()) {
+					const RE::FormID id = a_event->cell->GetFormID();
+					engine::QueueMainThreadTask([id] { attach(id); });
+				}
+				return RE::BSEventNotifyControl::kContinue;
+			}
+		};
+	}
+
+	void InstallStandIns()
+	{
+		static CellLoaded sink;
+		auto* events = RE::ScriptEventSourceHolder::GetSingleton();
+		if (!events) {
+			logger::error("stand-ins: no script event source, stand-ins off");
+			return;
+		}
+		events->AddEventSink<RE::TESCellFullyLoadedEvent>(&sink);
+		logger::info("stand-ins: watching cell loads");
+	}
+}

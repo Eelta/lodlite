@@ -1,0 +1,185 @@
+#include "ImageIo.h"
+#include "GpuImpl.h"
+#include "AlphaCoverage.h"
+
+#include <DirectXTex.h>
+#include <objbase.h>
+
+#include <algorithm>
+#include <bit>
+#include <cstring>
+#include <mutex>
+
+namespace lodlite::render {
+
+namespace {
+	DirectX::Image view(const Image& img)
+	{
+		DirectX::Image i{};
+		i.width = img.width;
+		i.height = img.height;
+		i.format = DXGI_FORMAT_R8G8B8A8_UNORM;
+		i.rowPitch = size_t(img.width) * 4;
+		i.slicePitch = i.rowPitch * img.height;
+		i.pixels = const_cast<uint8_t*>(img.rgba.data());
+		return i;
+	}
+}
+
+namespace {
+	// The mip chain in the file's format.
+	DirectX::ScratchImage prepareDds(const Image& img, const DdsOptions& options, Gpu* gpu)
+	{
+		using namespace DirectX;
+		const DdsFormat format = options.format;
+		const float coverageAlphaRef = options.coverageAlphaRef;
+		const bool pow2 = std::has_single_bit(img.width) && std::has_single_bit(img.height);  // the box filter needs it
+		TEX_FILTER_FLAGS filter = (pow2 ? TEX_FILTER_BOX : TEX_FILTER_LINEAR) | TEX_FILTER_FORCE_NON_WIC;
+		if (options.linearLightMips)
+			filter |= TEX_FILTER_SRGB;
+		ScratchImage mips;
+		check(GenerateMipMaps(view(img), filter, 0, mips), "GenerateMipMaps");
+		if (coverageAlphaRef > 0)
+			scaleAlphaForCoverage(mips.GetImages(), mips.GetImageCount(), coverageAlphaRef);
+		if (format == DdsFormat::RGBA8)
+			return mips;
+		ScratchImage out;
+		{
+			const DXGI_FORMAT f = format == DdsFormat::BC1 ? DXGI_FORMAT_BC1_UNORM : format == DdsFormat::BC3 ? DXGI_FORMAT_BC3_UNORM : DXGI_FORMAT_BC7_UNORM;
+			if (format == DdsFormat::BC7 && gpu) {
+				std::lock_guard lock(gpu->impl().contextMutex);
+				check(Compress(gpu->impl().device.Get(), mips.GetImages(), mips.GetImageCount(), mips.GetMetadata(), f, TEX_COMPRESS_DEFAULT, 1.0f, out),
+					"Compress (GPU)");
+			} else
+				check(Compress(mips.GetImages(), mips.GetImageCount(), mips.GetMetadata(), f, TEX_COMPRESS_PARALLEL, TEX_THRESHOLD_DEFAULT, out),
+					"Compress");
+		}
+		return out;
+	}
+}
+
+void saveDds(const Image& img, const std::filesystem::path& path, const DdsOptions& options, Gpu* gpu)
+{
+	const DirectX::ScratchImage s = prepareDds(img, options, gpu);
+	std::filesystem::create_directories(path.parent_path());
+	check(DirectX::SaveToDDSFile(s.GetImages(), s.GetImageCount(), s.GetMetadata(), DirectX::DDS_FLAGS_NONE, path.c_str()), "SaveToDDSFile");
+}
+
+std::vector<uint8_t> encodeDds(const Image& img, const DdsOptions& options, Gpu* gpu)
+{
+	const DirectX::ScratchImage s = prepareDds(img, options, gpu);
+	DirectX::Blob blob;
+	check(DirectX::SaveToDDSMemory(s.GetImages(), s.GetImageCount(), s.GetMetadata(), DirectX::DDS_FLAGS_NONE, blob), "SaveToDDSMemory");
+	const auto* p = static_cast<const uint8_t*>(blob.GetBufferPointer());
+	return {p, p + blob.GetBufferSize()};
+}
+
+std::optional<Image> loadDds(const std::vector<uint8_t>& bytes, uint32_t atLeast)
+{
+	using namespace DirectX;
+	TexMetadata meta;
+	ScratchImage img, rgba;
+	if (FAILED(LoadFromDDSMemory(bytes.data(), bytes.size(), DDS_FLAGS_NONE, &meta, img)))
+		return std::nullopt;
+	size_t level = 0;
+	if (atLeast)
+		for (size_t l = meta.mipLevels; l-- > 1;)  // smallest first
+			if (const DirectX::Image* m = img.GetImage(l, 0, 0); m && m->width >= atLeast && m->height >= atLeast) {
+				level = l;
+				break;
+			}
+	const DirectX::Image* top = img.GetImage(level, 0, 0);
+	if (IsCompressed(meta.format)) {
+		if (FAILED(Decompress(*top, DXGI_FORMAT_R8G8B8A8_UNORM, rgba)))
+			return std::nullopt;
+	} else if (meta.format != DXGI_FORMAT_R8G8B8A8_UNORM) {
+		if (FAILED(Convert(*top, DXGI_FORMAT_R8G8B8A8_UNORM, TEX_FILTER_DEFAULT, TEX_THRESHOLD_DEFAULT, rgba)))
+			return std::nullopt;
+	} else if (FAILED(rgba.InitializeFromImage(*top)))
+		return std::nullopt;
+	const DirectX::Image* r = rgba.GetImage(0, 0, 0);
+	Image out(static_cast<uint32_t>(r->width), static_cast<uint32_t>(r->height));
+	for (size_t y = 0; y < r->height; ++y)
+		std::memcpy(out.at(0, static_cast<uint32_t>(y)), r->pixels + y * r->rowPitch, r->width * 4);
+	return out;
+}
+
+std::optional<LinearImage> loadDdsLinear(const std::vector<uint8_t>& bytes, uint32_t atLeast, bool color)
+{
+	using namespace DirectX;
+	TexMetadata meta;
+	ScratchImage img, rgba;
+	if (FAILED(LoadFromDDSMemory(bytes.data(), bytes.size(), DDS_FLAGS_NONE, &meta, img)))
+		return std::nullopt;
+	size_t level = 0;
+	if (atLeast)
+		for (size_t l = meta.mipLevels; l-- > 1;)  // smallest first
+			if (const DirectX::Image* m = img.GetImage(l, 0, 0); m && m->width >= atLeast && m->height >= atLeast) {
+				level = l;
+				break;
+			}
+	const DirectX::Image* top = img.GetImage(level, 0, 0);
+	constexpr DXGI_FORMAT kFloat = DXGI_FORMAT_R32G32B32A32_FLOAT;
+	if (IsCompressed(meta.format)) {
+		if (FAILED(Decompress(*top, kFloat, rgba)))
+			return std::nullopt;
+	} else if (FAILED(Convert(*top, kFloat, TEX_FILTER_DEFAULT, TEX_THRESHOLD_DEFAULT, rgba)))
+		return std::nullopt;
+	const bool encoded = color && !IsSRGB(meta.format);  // sRGB values in a plain format
+	const DirectX::Image* r = rgba.GetImage(0, 0, 0);
+	LinearImage out{static_cast<uint32_t>(r->width), static_cast<uint32_t>(r->height), {}};
+	out.pixels.resize(size_t(out.width) * out.height);
+	for (size_t y = 0; y < r->height; ++y) {
+		const auto* row = reinterpret_cast<const float*>(r->pixels + y * r->rowPitch);
+		for (size_t x = 0; x < r->width; ++x)
+			for (size_t c = 0; c < 3; ++c) {
+				const float v = std::clamp(row[x * 4 + c], 0.0f, 1.0f);
+				out.pixels[y * r->width + x][c] = encoded ? srgbToLinear(v) : v;
+			}
+	}
+	return out;
+}
+
+void savePng(const Image& img, const std::filesystem::path& path)
+{
+	(void)CoInitializeEx(nullptr, COINIT_MULTITHREADED);  // WIC; S_FALSE / mode mismatch are fine
+	std::filesystem::create_directories(path.parent_path());
+	check(DirectX::SaveToWICFile(view(img), DirectX::WIC_FLAGS_NONE, DirectX::GetWICCodec(DirectX::WIC_CODEC_PNG), path.c_str()), "SaveToWICFile");
+}
+
+std::optional<std::array<uint32_t, 2>> ddsSize(const std::vector<uint8_t>& b)
+{
+	if (b.size() < 128 || std::memcmp(b.data(), "DDS ", 4) != 0)
+		return std::nullopt;
+	uint32_t h = 0, w = 0;
+	std::memcpy(&h, b.data() + 12, 4);
+	std::memcpy(&w, b.data() + 16, 4);
+	if (!w || !h)
+		return std::nullopt;
+	return std::array{w, h};
+}
+
+bool isSkyrimLoadableDds(std::span<const uint8_t> b)
+{
+	if (b.size() < 128 || std::memcmp(b.data(), "DDS ", 4) != 0)
+		return false;
+	uint32_t h = 0, w = 0, pfFlags = 0, fourCC = 0;
+	std::memcpy(&h, b.data() + 12, 4);
+	std::memcpy(&w, b.data() + 16, 4);
+	std::memcpy(&pfFlags, b.data() + 80, 4);
+	std::memcpy(&fourCC, b.data() + 84, 4);
+	if (!w || !h)
+		return false;
+	if ((pfFlags & 0x4u) && fourCC == 0x30315844u) {  // DDPF_FOURCC + "DX10"
+		if (b.size() < 148)
+			return false;
+		uint32_t dxgiFormat = 0;
+		std::memcpy(&dxgiFormat, b.data() + 128, 4);
+		// Reject DXGI_FORMAT_UNKNOWN (0), BC6H HDR (94-96), and planar/video formats (>= 100).
+		if (dxgiFormat == 0 || (dxgiFormat >= 94 && dxgiFormat <= 96) || dxgiFormat >= 100)
+			return false;
+	}
+	return true;
+}
+
+}

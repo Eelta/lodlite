@@ -1,0 +1,372 @@
+#include "Cli.h"
+#include "BosSwaps.h"
+#include "ObjectChunk.h"
+#include "util/Text.h"
+#include "util/Parallel.h"
+
+#include "LodOutput.h"
+#include "Gpu.h"
+#include "ImageIo.h"
+#include "Nif.h"
+#include "TexGenRules.h"
+#include "TreeImpostors.h"
+#include "PbrPatcher.h"
+#include "PointIndex.h"
+#include "StandIns.h"
+#include "WorldLod.h"
+#include "WorldSelection.h"
+#include "esp/LoadOrder.h"
+#include "vfs/Mo2Assets.h"
+#include "vfs/Mo2Instance.h"
+#include "world/Builder.h"
+#include "TerrainLod.h"
+#include "world/Terrain.h"
+#include "world/TerrainLayers.h"
+
+#include <chrono>
+#include <map>
+#include <ostream>
+#include <print>
+#include <ranges>
+#include <set>
+#include <tuple>
+
+namespace lodlite::cli {
+
+namespace {
+
+	using lod::PointIndex;
+
+	// Chunk files (level, x, y) of a world in an objects folder.
+	std::set<std::tuple<int, int, int>> chunkFiles(const fs::path& dir, const std::string& world)
+	{
+		std::set<std::tuple<int, int, int>> r;
+		for (const auto& [c, path] : lod::objectChunkFiles(dir, world))
+			if (c.level >= 0)
+				r.insert({c.level, c.x, c.y});
+		return r;
+	}
+
+	// Chunk coverage and vertex overlap of our objects folder against another generator's (--compare).
+	// --report: per chunk, the share of their vertices within 8 units of ours, and of ours within 8 of theirs.
+	void compareChunks(const Args& a, const std::string& world, const fs::path& ourDir, const fs::path& theirDir, const fs::path& report)
+	{
+		const auto ours = chunkFiles(ourDir, world), theirs = chunkFiles(theirDir, world);
+		for (int level : a.levels) {
+			size_t o = 0, t = 0, both = 0;
+			for (auto& c : ours) o += std::get<0>(c) == level;
+			for (auto& c : theirs)
+				if (std::get<0>(c) == level) {
+					++t;
+					both += ours.contains(c);
+				}
+			std::println("compare level {:2}: ours {}, theirs {}, both {}, only theirs {}", level, o, t, both, t - both);
+		}
+		if (report.empty())
+			return;
+		// Per chunk: share of their vertices within 8 units of ours, and of ours within 8 of theirs.
+		std::vector<std::tuple<int, int, int>> all(theirs.begin(), theirs.end());
+		for (auto& c : ours)
+			if (!theirs.contains(c))
+				all.push_back(c);
+		struct Row {
+			size_t ourVerts = 0, theirVerts = 0;
+			double theirsCovered = 0, oursMatched = 0;
+		};
+		std::vector<Row> rows(all.size());
+		parallelFor(all.size(), 0, [&](size_t n) {
+			auto [l, x, y] = all[n];
+			const auto name = lod::chunkFileName(world, l, x, y);
+			auto read = [&](const fs::path& dir) {
+				std::vector<std::array<float, 3>> pts;
+				std::error_code ec;
+				if (!fs::exists(dir / name, ec))
+					return pts;
+				if (auto m = nif::readMeshes(readFile(dir / name)))
+					for (auto& s : *m)
+						pts.insert(pts.end(), s.positions.begin(), s.positions.end());
+				return pts;
+			};
+			const auto op = read(ourDir), tp = read(theirDir);
+			auto& r = rows[n];
+			r.ourVerts = op.size();
+			r.theirVerts = tp.size();
+			if (!op.empty() && !tp.empty()) {
+				r.theirsCovered = PointIndex(op).matched(tp, 8.0f, 4000);
+				r.oursMatched = PointIndex(tp).matched(op, 8.0f, 4000);
+			}
+		});
+		auto f = createFile(report);
+		std::println(f, "level\tx\ty\tour verts\ttheir verts\ttheirs covered %\tours matched %");
+		for (size_t n = 0; n < all.size(); ++n) {
+			auto [l, x, y] = all[n];
+			std::println(f, "{}\t{}\t{}\t{}\t{}\t{:.0f}\t{:.0f}", l, x, y, rows[n].ourVerts, rows[n].theirVerts, rows[n].theirsCovered * 100, rows[n].oursMatched * 100);
+		}
+		finishFile(f, report);
+		std::println("report {}", report.string());
+	}
+
+	// One `world` run. What every world shares (plugins, file index, TexGen rules, settings) is
+	// read once; the parts only a build needs (load order, world model, LOD model index, GPU, tree
+	// impostors) are made when the first world is not up to date, so a run with nothing changed
+	// parses no plugin.
+	class WorldLodRun {
+	public:
+		explicit WorldLodRun(const Args& a_args) :
+			a(a_args), mo2(openToWrite(a)), files(mo2.plugins(&problems)), names(pluginNames(files)), tPlugins(secondsSince(t0)),
+			assets(mo2, names), tIndex(secondsSince(t0)), texGen(loadTexGen(a, mo2, assets, names)), pbr(lod::PbrPatcher::forPGLite(assets)), bake(treeBakeConfig(a))
+		{
+			cfg.levels = a.levels;
+			cfg.threads = a.threads;
+			cfg.atlas.enabled = a.atlas;
+			cfg.largeRefs = a.largeRefs;
+			cfg.autoLod.enabled = a.autoLod;
+			cfg.lodPickFit = a.lodPickFit;
+			terrainCfg.threads = a.threads;
+			terrainCfg.defaultDiffuse = mo2.iniSetting("Landscape", "sDefaultLandDiffuseTexture");
+			terrainCfg.defaultNormal = mo2.iniSetting("Landscape", "sDefaultLandNormalTexture");
+			sharedKey = lod::worldLodSharedKey(assets, names, cfg,
+				{a.trees ? &bake : nullptr, a.clip, texGen ? &*texGen : nullptr, true, pbr.get(), a.terrainTiles ? &terrainCfg : nullptr});
+			if (pbr)
+				std::println("PGLite TruePBR: on ({} configs in PBRNifPatcher)", pbr->configFiles());
+			std::println("inputs: {} plugins, {} loose files in {} folders, {} archives ({:.1f} s: plugins {:.1f}, file index {:.1f}, TexGen rules {:.1f})", names.size(),
+				assets.looseCount(), mo2.searchOrder().size(), assets.archiveCount(), secondsSince(t0), tPlugins, tIndex - tPlugins, secondsSince(t0) - tIndex);
+		}
+
+		// --world all: every world with a LODSettings file and its own LOD (lod/WorldSelection);
+		// otherwise the comma-separated editor IDs given.
+		std::vector<std::string> worlds()
+		{
+			if (a.world != "all")
+				return worldList(a);
+			const uint64_t key = lod::lodWorldsKey(assets, names);
+			auto sel = lod::cachedLodWorlds(a.out, key);
+			const bool cached = sel.has_value();
+			if (!cached) {
+				const auto found = lod::lodWorlds(parts().model, assets);
+				for (auto& s : found.skipped)
+					std::println("  not built: {}", s);
+				for (auto& s : found.notes)
+					std::println("  {}", s);
+				// Worlds of the last run that are not in the list any more: their output goes, so the engine draws their own LOD again.
+				for (auto& w : lod::previousLodWorlds(a.out))
+					if (!std::ranges::contains(found.worlds, w))
+						std::println("  {}: no longer built, {} files of its output deleted", w, lod::removeWorldLod(a.out, w));
+				lod::saveLodWorlds(a.out, key, found.worlds);
+				sel = found.worlds;
+			}
+			std::string list;
+			for (auto& w : *sel)
+				list += (list.empty() ? "" : ", ") + w;
+			std::println("worlds with LOD{}: {}: {}", cached ? " (same plugins and LODSettings as the last run)" : "", sel->size(), list);
+			return *sel;
+		}
+
+		// 0: built or up to date; 1: no such world.
+		int build(const std::string& world, bool severalWorlds)
+		{
+			const auto tw = std::chrono::steady_clock::now();
+			// Same plugins, files and settings as the last complete build, outputs in place: nothing to do.
+			const uint64_t inputsKey = lod::worldLodInputsKey(sharedKey, world);
+			if (!a.force && a.compare.empty() && lod::worldLodCurrent(a.out, world, inputsKey, cfg.largeRefs)) {
+				std::println("{}: up to date, same inputs as the last build (--force 1 builds anyway); {:.1f} s", world, secondsSince(tw));
+				return 0;
+			}
+			auto& p = parts();
+			uint32_t worldId = 0;
+			if (!p.model.findWorld(world, &worldId)) {
+				std::println("worldspace {} not found", world);
+				return 1;
+			}
+			std::println("--- {}", world);
+			const auto settings = lod::readLodSettings(assets, world);
+			if (settings)
+				std::println("LOD tree: south-west cell {},{}, {} cells across, levels {}-{}", settings->swX, settings->swY, settings->stride, settings->minLevel, settings->maxLevel);
+			else
+				std::println("no {}: the engine draws no LOD for this world; chunks on the grid from cell 0,0", lod::lodSettingsPath(world));
+			const auto tt = std::chrono::steady_clock::now();
+			const auto terrain = world::Terrain::build(p.lo, worldId);
+			std::println("terrain: {} cells with heights ({:.1f} s)", terrain.cells(), secondsSince(tt));
+			lod::WorldLodInputs in{&p.model, worldId, &p.lodModels, &assets, p.impostors ? &*p.impostors : nullptr, p.gpu.get(), a.out};
+			if (a.clip)
+				in.terrain = &terrain;
+			in.texGen = texGen ? &*texGen : nullptr;
+			in.pbr = pbr.get();
+			in.dynamicModels = &p.dynamicModels;
+			in.settings = settings.value_or(lod::LodSettings{});
+			auto st = lod::buildWorldLod(in, cfg, [](const std::string& s) { std::println("{}", s); });
+
+			if (p.impostors)
+				std::println("tree LOD: {} models; atlas {} models, {}x{}{} ({:.1f} s)", st.treeModels, st.atlasModels, st.atlasWidth, st.atlasHeight,
+					st.atlasWritten ? ", written" : ", unchanged", st.treeSeconds);
+		for (auto& [level, ls] : st.levels)
+			std::println("level {:2}: {} chunks: {} built, {} unchanged, {} empty, {} removed; built: {} refs, {} trees, {} vertices, {} triangles ({} under ground or water clipped)", level,
+				ls.chunks, ls.built, ls.unchanged, ls.empty, ls.removed, ls.refs, ls.trees, ls.vertices, ls.triangles, ls.clippedTriangles);
+		size_t missing = 0;
+		for (auto& [m, n] : st.missingModels)
+			missing += n;
+		if (missing)
+			std::println("{} refs whose LOD model file is missing ({} files), e.g. {}", missing, st.missingModels.size(), st.missingModels.begin()->first);
+		size_t missingTextures = 0;
+		for (auto& [t, n] : st.missingTextures)
+			missingTextures += n;
+		if (missingTextures)
+			std::println("{} shapes of the chunks built name a texture no mod or archive has ({} files), e.g. {}", missingTextures, st.missingTextures.size(), st.missingTextures.begin()->first);
+		if (st.flatNormalShapes)
+			std::println("{} shapes of the chunks built name no normal map: given {}", st.flatNormalShapes, lod::kFlatNormalTexture);
+		std::println("PBR albedo LOD copies: {} written, {} unchanged, {} failed ({:.1f} s){}", st.pbrTextures.written, st.pbrTextures.unchanged,
+			st.pbrTextures.failed, st.textureSeconds, st.pbrTextures.failedPaths.empty() ? "" : ", e.g. " + st.pbrTextures.failedPaths.front());
+		if (texGen)
+			std::println("stitched LOD textures: {} written, {} unchanged, {} failed{}", st.texGenTextures.written, st.texGenTextures.unchanged,
+				st.texGenTextures.failed,
+				st.texGenTextures.failedPaths.empty() ? "" : ", e.g. " + st.texGenTextures.failedPaths.front());
+		{
+			const auto& oa = st.objectAtlas;
+			std::println("object atlas: {} texture sets in {} pages ({:.0f}% of their area used); {} added, {} moved, {} repainted, {} freed, {} unreadable{}; {} pages written, {} removed ({:.1f} s)",
+				oa.slots, oa.pages, oa.pages ? 100.0 * double(oa.usedPixels) / (double(oa.pages) * cfg.atlas.page * cfg.atlas.page) : 0.0, oa.added, oa.moved, oa.repainted, oa.freed,
+				oa.unavailable, oa.unavailablePaths.empty() ? "" : " (e.g. " + oa.unavailablePaths.front() + ")", oa.pagesWritten, oa.pagesRemoved, st.atlasSeconds);
+		}
+		std::println("{}: chunks {:.1f} s on {} threads; buildWorldLod {:.1f} s; run total {:.1f} s", world, st.chunkSeconds, st.threads, st.totalSeconds,
+			secondsSince(t0));
+
+			buildTerrain(world, worldId, terrain, settings);
+			lod::markWorldLodCurrent(a.out, world, inputsKey);  // every output written: the next run with these inputs has nothing to do
+			std::println("stand-ins: {} models written this run, {} cells in {} ({}){}", st.standInCells, st.standInListCells, lod::standInListPath(world),
+				st.standInListWritten ? "written" : "unchanged", st.standInPluginRemoved ? "; lodlite.esp of an older build deleted (the SKSE plugin attaches them now)" : "");
+			if (cfg.largeRefs == lod::LargeRefMode::Ring)
+				std::println("mid ring: {} refs in {} cells, {} ({}){}", st.ring.refs, st.ring.cells, lod::ringListPath(world), st.ring.written ? "written" : "unchanged",
+					st.ring.unnamed ? std::format("; {} refs left out (plugin without a name)", st.ring.unnamed) : "");
+			else
+				std::println("large refs: the engine's{}", st.ringListRemoved ? "; ring list of an earlier build deleted" : "");
+			std::println("dynamic LOD: {} entries ({} switchable, {} animated/effect, {} night glow; {} excluded from static), {} ({}){}",
+				st.dynamic.total, st.dynamic.switchable, st.dynamic.animated, st.dynamic.nightGlow, st.dynamic.excludedFromStatic,
+				lod::dynamicListPath(world), st.dynamic.written ? "written" : "unchanged",
+				st.dynamic.unnamed ? std::format("; {} refs left out (plugin without a name)", st.dynamic.unnamed) : "");
+
+			if (!a.compare.empty()) {
+				// --compare: the other generator's objects folder, or its Data folder (several worlds)
+				std::error_code ec;
+				const fs::path theirs = fs::exists(a.compare / "meshes", ec) ? a.compare / "meshes" / "terrain" / vfs::normalizePath(world) / "objects" : a.compare;
+				fs::path report = a.report;
+				if (!report.empty() && severalWorlds)
+					report.replace_filename(std::format("{}.{}{}", report.stem().string(), world, report.extension().string()));
+				compareChunks(a, world, a.out / "meshes" / "terrain" / vfs::normalizePath(world) / "objects", theirs, report);
+			}
+			return 0;
+		}
+
+		// Terrain LOD (--terrain-tiles, default on) for a world the engine draws LOD for; off: an
+		// earlier build's files go, so the installed terrain LOD shows again.
+		void buildTerrain(const std::string& world, uint32_t worldId, const world::Terrain& terrain, const std::optional<lod::LodSettings>& settings)
+		{
+			if (!a.terrainTiles || !settings) {
+				if (const size_t n = lod::removeTerrainLod(a.out, world))
+					std::println("terrain LOD: {} files of an earlier build deleted", n);
+				return;
+			}
+			auto& p = parts();
+			const auto tl = std::chrono::steady_clock::now();
+			const auto layers = world::TerrainLayers::build(p.lo, worldId);
+			const double layerSeconds = secondsSince(tl);
+			const auto st = lod::buildTerrainLod({terrain, layers, p.model, assets, *settings, world}, a.out, terrainCfg);
+			for (const auto& [level, ls] : st.levels)
+				std::println("terrain level {:2}: {} tiles: {} built, {} unchanged, {} removed; built: {} vertices", level, ls.nodes, ls.built, ls.unchanged, ls.removed, ls.vertices);
+			std::println("terrain LOD: {:.1f} s (layers {:.1f} s); {} texture levels decoded, {} landscape texture files unreadable; pixels built from LAND {}, installed tiles {}, default texture {}", layerSeconds + st.seconds, layerSeconds,
+				st.decodes, st.unreadable, st.bake.landPixels, st.bake.installedPixels, st.bake.defaultPixels);
+		}
+
+		// Tree impostor cache totals of the whole run (only when a world was built).
+		void printImpostorTotals() const
+		{
+			if (!parts_ || !parts_->impostors)
+				return;
+			auto& cs = parts_->impostors->stats();
+			std::println("tree impostors: {} baked ({:.1f} s), {} from cache, {} removed by a mod (empty model), {} failed", cs.baked, cs.bakeSeconds, cs.loaded,
+				cs.emptyModels.size(), cs.failed);
+			for (auto& m : cs.failedModels)
+				std::println("  no impostor for {}", m);
+		}
+
+		void printLodFitPicks() const
+		{
+			if (parts_)
+				cli::printLodFitPicks(parts_->lodModels);
+		}
+
+		double seconds() const { return secondsSince(t0); }
+
+	private:
+		struct Parts {
+			esp::LoadOrder lo;
+			world::BuildStats stats;
+			world::WorldModel model;
+			lod::BosStats bos;
+			lod::LodModelIndex lodModels;
+			lod::DynamicModelIndex dynamicModels;
+			// The GPU also compresses the PBR LOD texture copies (BC7 on the CPU takes minutes per texture), so it exists even without trees.
+			std::unique_ptr<render::Gpu> gpu;
+			std::optional<lod::TreeImpostorCache> impostors;
+
+			Parts(const Args& a, const std::vector<std::pair<std::string, fs::path>>& files, std::vector<std::string>* problems, const vfs::AssetSource& assets,
+				const lod::TreeBakeConfig& bake, const lod::PbrPatcher* pbr, bool lodPickFit) :
+				lo(lod::loadInputOrder(files, problems)), model(world::build(lo, &stats)), bos(lod::applyBosSwaps(model, lo, assets)),
+				lodModels(lod::LodModelIndex::build(assets, lodPickFit)),
+				dynamicModels(lod::DynamicModelIndex::build(assets)), gpu(render::Gpu::create())
+			{
+				if (a.trees)
+					impostors.emplace(assets, *gpu, a.cache, bake, pbr);
+			}
+		};
+
+
+		Parts& parts()
+		{
+			if (!parts_) {
+				parts_ = std::make_unique<Parts>(a, files, &problems, assets, bake, pbr.get(), cfg.lodPickFit);  // cfg: the value the shared key hashed
+				std::println("world model: {} plugins in {:.1f} s; LOD models: {} static, {} dynamic, {} glow; ready after {:.1f} s", parts_->stats.plugins,
+					parts_->stats.seconds, parts_->lodModels.files(), parts_->dynamicModels.dynamicFiles(), parts_->dynamicModels.glowFiles(), secondsSince(t0));
+				if (parts_->bos.files)
+					std::println("BOS swaps: {} _SWAP.ini files ({} ref swaps, {} form swaps, {} transforms; {} randomized rules skipped)",
+						parts_->bos.files, parts_->bos.refSwaps, parts_->bos.formSwaps, parts_->bos.transforms, parts_->bos.skippedRandom);
+			}
+			return *parts_;
+		}
+
+		const Args& a;
+		const std::chrono::steady_clock::time_point t0 = std::chrono::steady_clock::now();
+		std::vector<std::string> problems;
+		vfs::Mo2Instance mo2;
+		std::vector<std::pair<std::string, fs::path>> files;
+		std::vector<std::string> names;
+		double tPlugins;
+		vfs::Mo2Assets assets;
+		double tIndex;
+		std::optional<lod::TexGenRules> texGen;
+		std::unique_ptr<lod::PbrPatcher> pbr;  // null: PGLite not active
+		lod::WorldLodConfig cfg;
+		const lod::TreeBakeConfig bake;
+		lod::TerrainLodConfig terrainCfg;
+		uint64_t sharedKey = 0;  // inputs every world's key starts from (lod::worldLodSharedKey)
+		std::unique_ptr<Parts> parts_;
+	};
+
+}
+
+// Object LOD for a whole world into a mod folder (incremental). With --compare <objects dir>,
+// compares chunk sets per level; with --report <tsv> also each chunk's coverage both ways.
+int worldLod(const Args& a)
+{
+	WorldLodRun run(a);
+	const auto worlds = run.worlds();
+	int failed = 0;
+	for (auto& w : worlds)
+		failed += run.build(w, worlds.size() > 1);
+	if (const auto un = lod::removeUnusedLodTextures(a.out); un.pbr || un.texGen)
+		std::println("LOD textures no chunk points at any more: {} PBR albedo copies, {} stitched textures removed", un.pbr, un.texGen);
+	run.printImpostorTotals();
+	run.printLodFitPicks();
+	std::println("{} worlds, {} not found; {:.1f} s", worlds.size(), failed, run.seconds());
+	return failed ? 1 : 0;
+}
+
+}

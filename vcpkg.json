@@ -1,0 +1,12 @@
+{
+  "$schema": "https://raw.githubusercontent.com/microsoft/vcpkg/master/scripts/vcpkg.schema.json",
+  "name": "lodlite",
+  "version-string": "0.1.0",
+  "dependencies": [
+    "zlib",
+    "lz4",
+    "nifly",
+    "directxtex",
+    "nlohmann-json"
+  ]
+}

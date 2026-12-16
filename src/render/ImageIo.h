@@ -1,0 +1,57 @@
+#pragma once
+// Image files: DDS for the game, PNG for inspection.
+#include "Image.h"
+#include "LinearImage.h"
+
+#include <array>
+#include <cstdint>
+#include <filesystem>
+#include <optional>
+#include <span>
+#include <vector>
+
+namespace lodlite::render {
+
+class Gpu;
+
+enum class DdsFormat { RGBA8, BC1, BC3, BC7 };
+
+struct DdsOptions {
+	DdsFormat format = DdsFormat::BC7;
+	// > 0: mip alpha rescaled so alpha-tested cut-outs keep their coverage at distance
+	// (otherwise foliage thins out as mips shrink).
+	float coverageAlphaRef = 0;
+	// Colour: mips averaged in linear light, the data staying sRGB-encoded as the game samples
+	// it. Averaged as stored, bright leaves and dark gaps blend darker and duller than the eye
+	// sees them. Off for data such as normal maps.
+	bool linearLightMips = false;
+};
+
+// Full mip chain (box filter, or linear for sizes that are not powers of two). BC7 is
+// compressed on the GPU when one is given. Throws on failure. Safe from several threads at once:
+// the GPU compress runs one call at a time (Gpu::Impl::contextMutex).
+void saveDds(const Image& img, const std::filesystem::path& path, const DdsOptions& options, Gpu* gpu = nullptr);
+
+// The same DDS file as bytes (for replaceFile).
+std::vector<uint8_t> encodeDds(const Image& img, const DdsOptions& options, Gpu* gpu = nullptr);
+
+void savePng(const Image& img, const std::filesystem::path& path);
+
+// A DDS (any format) as RGBA8: the top mip, or with atLeast, the smallest mip at least that wide
+// and high (cheaper to decode and better filtered than shrinking the top one). nullopt when it
+// cannot be decoded.
+std::optional<Image> loadDds(const std::vector<uint8_t>& bytes, uint32_t atLeast = 0);
+
+// The same mip as float RGB. color: linear light (sRGB-flagged files are decoded to it, as the GPU
+// samples them; others are taken as sRGB-encoded); else as stored / 255 (sRGB-flagged files are
+// linear as the GPU reads them).
+std::optional<LinearImage> loadDdsLinear(const std::vector<uint8_t>& bytes, uint32_t atLeast, bool color);
+
+// A DDS file's width and height from its header (no decode); nullopt when it is not one.
+std::optional<std::array<uint32_t, 2>> ddsSize(const std::vector<uint8_t>& bytes);
+
+// True when bytes start with a DDS header in a format Skyrim SE can load directly (rejects corrupt
+// headers, BC6H HDR float formats, and unsupported DX10 planar/video formats).
+bool isSkyrimLoadableDds(std::span<const uint8_t> bytes);
+
+}

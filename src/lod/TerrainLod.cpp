@@ -1,0 +1,282 @@
+#include "TerrainLod.h"
+
+#include "ImageIo.h"
+#include "TerrainMaterial.h"
+#include "util/Files.h"
+#include "util/Hash.h"
+#include "util/Parallel.h"
+#include "util/Time.h"
+#include "vfs/AssetSource.h"
+#include "world/Terrain.h"
+#include "world/TerrainLayers.h"
+
+#include <meshoptimizer.h>
+
+#include <algorithm>
+#include <array>
+#include <chrono>
+#include <format>
+#include <fstream>
+#include <mutex>
+#include <tuple>
+#include <unordered_map>
+#include <vector>
+
+namespace lodlite::lod {
+
+namespace fs = std::filesystem;
+
+namespace {
+
+	// Bump when the tile mesh, its file or the bake gives something else for the same inputs.
+	constexpr uint32_t kTerrainLodVersion = 3;  // 3: water-only tiles + explicit-cell water rule + WATER cull allpass
+
+	struct Node {
+		int level, x, y;
+	};
+	using NodeId = std::tuple<int, int, int>;  // level, x, y
+	using Keys = std::map<NodeId, uint64_t>;
+
+	TerrainBakeConfig bakeConfig(const TerrainLodConfig& cfg, const LodSettings& tree, int level)
+	{
+		TerrainBakeConfig b = cfg.bake;
+		if (level > tree.minLevel)
+			b.size = cfg.coarseSize;
+		return b;
+	}
+
+	std::string keysPath(std::string_view world) { return std::format("lodlite\\{}.terrain", vfs::normalizePath(world)); }
+
+	constexpr std::string_view kKeysHeader = "lodlite terrain 1";
+
+	// The header, then "level x y key" per line (key 0: being built, so never current).
+	Keys loadKeys(const fs::path& out, std::string_view world)
+	{
+		Keys keys;
+		std::ifstream in(pathBelow(out, keysPath(world)));
+		if (std::string header; !std::getline(in, header) || header != kKeysHeader)
+			return keys;
+		int l = 0, x = 0, y = 0;
+		uint64_t k = 0;
+		while (in >> std::dec >> l >> x >> y >> std::hex >> k)
+			keys[{l, x, y}] = k;
+		return keys;
+	}
+
+	void writeKeys(const fs::path& out, std::string_view world, const Keys& keys)
+	{
+		std::string text = std::format("{}\n", kKeysHeader);
+		for (const auto& [id, k] : keys)
+			text += std::format("{} {} {} {:016x}\n", std::get<0>(id), std::get<1>(id), std::get<2>(id), k);
+		replaceFile(pathBelow(out, keysPath(world)), text);
+	}
+
+	// The mesh first: what the game reads, so a check finds a half-written node by it too.
+	std::array<std::string, 3> nodeFiles(std::string_view world, const NodeId& n)
+	{
+		const auto [l, x, y] = n;
+		return {terrainTilePath(world, l, x, y), terrainTexturePath(world, l, x, y), terrainTexturePath(world, l, x, y, true)};
+	}
+
+	bool present(const fs::path& out, const std::array<std::string, 3>& files)
+	{
+		std::error_code ec;
+		return std::ranges::all_of(files, [&](const std::string& f) { return fs::exists(pathBelow(out, f), ec); });
+	}
+
+	size_t remove(const fs::path& out, const std::array<std::string, 3>& files)
+	{
+		std::error_code ec;
+		size_t n = 0;
+		for (const auto& f : files)
+			n += fs::remove(pathBelow(out, f), ec) ? 1 : 0;
+		return n;
+	}
+
+	uint64_t materialKey(const TerrainMaterial& m, const vfs::AssetSource& assets)
+	{
+		Fnv h;
+		for (const std::string* p : {&m.diffuse, &m.normal, &m.ao})
+			h.str(*p).add(p->empty() ? uint64_t{0} : assets.stamp(*p));
+		return h.add(m.pbr).h;
+	}
+
+	// The tree's nodes over the cells with LAND or water, coarse levels last.
+	std::vector<Node> landNodes(const world::Terrain& terrain, const LodSettings& tree)
+	{
+		std::vector<Node> nodes;
+		const auto& b = terrain.cellBounds();
+		if (b[0] > b[2])
+			return nodes;
+		for (int l = tree.minLevel; l <= tree.maxLevel; l *= 2) {
+			const auto first = tree.chunkOf({b[0], b[1]}, l);
+			for (int y = first[1]; y <= b[3]; y += l)
+				for (int x = first[0]; x <= b[2]; x += l)
+					if (tree.covers({x, y}) && (terrain.hasLand(x, y, l) || terrain.hasWater(x, y, l)))
+						nodes.push_back({l, x, y});
+		}
+		return nodes;
+	}
+
+	// Per node: its inputs, as the header lists them.
+	class NodeKeys {
+	public:
+		NodeKeys(const TerrainLodInputs& in, const TerrainLodConfig& cfg, const TerrainMaterial& fallback) : in_(in), cfg_(cfg)
+		{
+			Fnv h;
+			h.add(terrainLodKey(cfg)).str(vfs::normalizePath(in.world)).add(in.tree.minLevel).add(in.tree.maxLevel);
+			h.add(in.terrain.defaultHeight().value_or(0.0f)).add(in.terrain.defaultHeight().has_value());
+			shared_ = h.add(materialKey(fallback, in.assets)).h;
+			// Each landscape texture once: its files and their stamps.
+			for (const auto& [k, c] : in.layers.cells())
+				for (const auto& q : c.quadrants) {
+					add(q.base, fallback);
+					for (const auto& a : q.alpha)
+						add(a.texture, fallback);
+				}
+		}
+
+		uint64_t operator()(const Node& n) const
+		{
+			Fnv h;
+			h.add(shared_).add(n.level).add(n.x).add(n.y);
+			// Heights and water of the node and of the ring of cells the slope reads past its edge.
+			const int ring = (terrainBakeMargin(n.level, bakeConfig(cfg_, in_.tree, n.level)) + world::Terrain::kGrid - 2) / (world::Terrain::kGrid - 1);
+			for (int y = n.y - ring; y < n.y + n.level + ring; ++y)
+				for (int x = n.x - ring; x < n.x + n.level + ring; ++x)
+					h.add(in_.terrain.cellHash(x, y));
+			std::vector<std::array<int, 3>> installed;  // level, x, y
+			for (int y = n.y; y < n.y + n.level; ++y)
+				for (int x = n.x; x < n.x + n.level; ++x) {
+					if (const auto* c = in_.layers.cell(x, y)) {
+						for (const auto& q : c->quadrants) {
+							h.add(q.base).add(materials_.at(q.base));
+							for (const auto& a : q.alpha)
+								h.add(a.texture).add(materials_.at(a.texture)).add(a.order).add(a.opacity);
+						}
+						h.add(c->colors.size()).bytes(c->colors.data(), c->colors.size());
+					} else if (!in_.terrain.hasLand(x, y)) {
+						// The installed tiles the bake may take this cell from (TerrainBake: finest level first).
+						for (int l = in_.tree.minLevel; l <= in_.tree.maxLevel; l *= 2) {
+							const auto t = in_.tree.chunkOf({x, y}, l);
+							installed.push_back({l, t[0], t[1]});
+						}
+					}
+				}
+			std::ranges::sort(installed);
+			installed.erase(std::ranges::unique(installed).begin(), installed.end());
+			for (const auto& [l, x, y] : installed)
+				h.add(in_.assets.stamp(terrainTexturePath(in_.world, l, x, y))).add(in_.assets.stamp(terrainTexturePath(in_.world, l, x, y, true)));
+			return h.h;
+		}
+
+	private:
+		void add(uint32_t id, const TerrainMaterial& fallback)
+		{
+			if (!materials_.contains(id))
+				materials_[id] = materialKey(resolveTerrainMaterial(in_.model, in_.assets, id, fallback).material, in_.assets);
+		}
+
+		const TerrainLodInputs& in_;
+		const TerrainLodConfig& cfg_;
+		uint64_t shared_ = 0;
+		std::unordered_map<uint32_t, uint64_t> materials_;  // LTEX (0: default) -> materialKey
+	};
+
+}
+
+uint64_t terrainLodKey(const TerrainLodConfig& cfg)
+{
+	Fnv h;
+	h.add(kTerrainLodVersion).add(MESHOPTIMIZER_VERSION).add(kTerrainErrorPerLevel);
+	h.add(cfg.mesh.resolution).add(cfg.mesh.skirtDepth).add(cfg.mesh.maxError.value_or(-1.0f));
+	const auto& b = cfg.bake;
+	h.add(b.size).add(cfg.coarseSize).add(b.repeatsPerCell).add(b.vertexColorStrength).add(b.normalStrength).add(b.pbrGamma).add(b.pbrScale).add(b.occlusionStrength);
+	return h.str(cfg.defaultDiffuse).str(cfg.defaultNormal).h;
+}
+
+TerrainLodStats buildTerrainLod(const TerrainLodInputs& in, const fs::path& out, const TerrainLodConfig& cfg)
+{
+	const auto t0 = std::chrono::steady_clock::now();
+	TerrainLodStats st;
+	const auto fallback = defaultTerrainMaterial(in.assets, cfg.defaultDiffuse, cfg.defaultNormal);
+	const auto nodes = landNodes(in.terrain, in.tree);
+	const NodeKeys nodeKey(in, cfg, fallback);
+	const Keys old = loadKeys(out, in.world);
+	{
+		// Listed before anything is written, so an interrupted run's new files are still found and
+		// removed later.
+		Keys pending = old;
+		for (const Node& n : nodes)
+			pending.try_emplace({n.level, n.x, n.y}, 0);
+		if (pending.size() != old.size())
+			writeKeys(out, in.world, pending);
+	}
+
+	TerrainTextureCache textures(in.assets);
+	const TerrainBakeInputs bake{in.layers, in.terrain, in.model, in.assets, in.tree, in.world, fallback, textures};
+	std::vector<uint64_t> keys(nodes.size());  // 0: nothing written (no LAND after all)
+	std::vector<uint8_t> built(nodes.size());
+	std::mutex statsMutex;
+	parallelFor(nodes.size(), cfg.threads, [&](size_t i) {
+		const Node& n = nodes[i];
+		const NodeId id{n.level, n.x, n.y};
+		const auto files = nodeFiles(in.world, id);
+		const uint64_t key = nodeKey(n);
+		if (const auto it = old.find(id); it != old.end() && it->second == key && present(out, files)) {
+			keys[i] = key;
+			return;
+		}
+		const auto tile = buildTerrainTile(in.terrain, n.level, n.x, n.y, cfg.mesh);
+		TerrainBakeStats bs;
+		const auto tex = tile ? bakeTerrainTextures(bake, n.level, n.x, n.y, bakeConfig(cfg, in.tree, n.level), &bs) : std::nullopt;
+		if (!tex)
+			return;
+		replaceFile(pathBelow(out, files[1]), render::encodeDds(tex->diffuse, {.format = render::DdsFormat::BC1, .linearLightMips = true}));
+		replaceFile(pathBelow(out, files[2]), render::encodeDds(tex->normal, {.format = render::DdsFormat::BC1}));
+		replaceFile(pathBelow(out, files[0]), writeTerrainTile(*tile, in.world, n.level, n.x, n.y));
+		keys[i] = key;
+		built[i] = 1;
+		std::lock_guard lock(statsMutex);
+		st.bake += bs;
+		st.levels[n.level].vertices += tile->positions.size();
+	});
+
+	Keys now;
+	for (size_t i = 0; i < nodes.size(); ++i) {
+		const Node& n = nodes[i];
+		auto& ls = st.levels[n.level];
+		if (!keys[i])
+			continue;
+		++ls.nodes;
+		++(built[i] ? ls.built : ls.unchanged);
+		now[{n.level, n.x, n.y}] = keys[i];
+	}
+	for (const auto& [id, k] : old)
+		if (!now.contains(id) && remove(out, nodeFiles(in.world, id)))
+			++st.levels[std::get<0>(id)].removed;
+	writeKeys(out, in.world, now);
+	st.decodes = textures.decodes();
+	st.unreadable = textures.unreadable();
+	st.seconds = secondsSince(t0);
+	return st;
+}
+
+size_t removeTerrainLod(const fs::path& out, std::string_view world)
+{
+	size_t n = 0;
+	for (const auto& [id, k] : loadKeys(out, world))
+		n += remove(out, nodeFiles(world, id));
+	std::error_code ec;
+	return n + (fs::remove(pathBelow(out, keysPath(world)), ec) ? 1 : 0);
+}
+
+bool terrainLodPresent(const fs::path& out, std::string_view world)
+{
+	for (const auto& [id, k] : loadKeys(out, world))
+		if (!present(out, nodeFiles(world, id)))
+			return false;
+	return true;
+}
+
+}

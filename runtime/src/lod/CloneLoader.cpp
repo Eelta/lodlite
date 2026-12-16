@@ -1,0 +1,379 @@
+#include "lod/CloneLoader.h"
+
+#include "engine/Frame.h"
+#include "engine/HavokThread.h"
+
+#include <atomic>
+#include <charconv>
+#include <chrono>
+#include <condition_variable>
+#include <cstring>
+#include <deque>
+#include <mutex>
+#include <thread>
+#include <unordered_set>
+#include <vector>
+
+namespace lodlite::lod
+{
+	namespace
+	{
+		using Clock = std::chrono::steady_clock;
+
+		// Per-frame main-thread budget for delivering ready clones (attach + NiNode::Update)
+		// so cell transitions do not spike frame times.
+		constexpr std::size_t kMaxDeliverPerFrame = 32;
+		constexpr double kMaxDeliverMsPerFrame = 2.0;
+
+		struct PendingJob
+		{
+			CloneRequest req;
+			std::function<void(CloneResult)> onReady;
+		};
+
+		struct CompletedJob
+		{
+			CloneResult result;
+			std::function<void(CloneResult)> onReady;
+		};
+
+		// Clones a model from BSModelDB, keeps its BSFadeNode root flagged kIgnoreFade so shapes
+		// reading fade from the root never crash or fade out, and drops Havok collision objects.
+		RE::NiPointer<RE::NiNode> LoadCopy(const std::string& a_model)
+		{
+			RE::NiPointer<RE::NiNode> loaded;
+			const RE::BSModelDB::DBTraits::ArgsType args{};
+			if (RE::BSModelDB::Demand(a_model.c_str(), loaded, args) != RE::BSResource::ErrorCode::kNone || !loaded)
+				return nullptr;
+			RE::NiPointer<RE::NiObject> copy(loaded->Clone());
+			RE::NiPointer<RE::NiNode> root(copy ? copy->AsNode() : nullptr);
+			if (!root)
+				return nullptr;
+			if (auto* fade = root->AsFadeNode()) {
+				fade->GetFlags().set(RE::NiAVObject::Flag::kIgnoreFade);
+				fade->GetFadeAmount() = 1.0f;
+				fade->GetRuntimeData().currentFade = 1.0f;
+			}
+			RE::BSVisit::TraverseScenegraphObjects(root.get(), [](RE::NiAVObject* o) {
+				o->collisionObject.reset();
+				return RE::BSVisit::BSVisitControl::kContinue;
+			});
+			return root;
+		}
+
+		class Loader
+		{
+		public:
+			void EnsureInstalled()
+			{
+				if (installed_.exchange(true))
+					return;
+				engine::AddFrameCallback([this] { Pump(); });
+			}
+
+			bool Failed() const { return failed_.load(std::memory_order_acquire); }
+
+			void Enqueue(CloneRequest a_req, std::function<void(CloneResult)> a_onReady)
+			{
+				if (Failed())
+					return;
+				{
+					std::lock_guard lock(mutex_);
+					jobs_.push_back({ std::move(a_req), std::move(a_onReady) });
+				}
+				wake_.notify_one();
+			}
+
+			void EnqueueDetach(RE::NiPointer<RE::NiNode> a_node)
+			{
+				if (!a_node)
+					return;
+				std::lock_guard lock(detachMutex_);
+				detaches_.push_back(std::move(a_node));
+			}
+
+			std::size_t Queued()
+			{
+				std::lock_guard lock(mutex_);
+				return jobs_.size();
+			}
+
+		private:
+			void Pump()
+			{
+				// Started from the first frame, not at plugin load: Havok's memory system exists by then.
+				if (!started_) {
+					started_ = true;
+					std::thread([this] { Work(); }).detach();
+				}
+
+				// 1. Drain deferred scene-graph detaches strictly on the main thread after render.
+				std::vector<RE::NiPointer<RE::NiNode>> detaches;
+				{
+					std::lock_guard lock(detachMutex_);
+					detaches.swap(detaches_);
+				}
+				for (auto& n : detaches)
+					if (n && n->parent)
+						n->parent->DetachChild(n.get());
+
+				// 2. Deliver completed loads up to the per-frame budget.
+				const auto t0 = Clock::now();
+				std::size_t delivered = 0;
+				while (delivered < kMaxDeliverPerFrame) {
+					CompletedJob done;
+					{
+						std::lock_guard lock(mutex_);
+						if (ready_.empty())
+							break;
+						done = std::move(ready_.front());
+						ready_.pop_front();
+					}
+					if (done.onReady)
+						done.onReady(std::move(done.result));
+					++delivered;
+					const double elapsedMs = std::chrono::duration<double, std::milli>(Clock::now() - t0).count();
+					if (elapsedMs >= kMaxDeliverMsPerFrame)
+						break;
+				}
+			}
+
+			void Work()
+			{
+				engine::HavokThreadScope havok("lodlite clone loader");
+				if (!havok.ok()) {
+					logger::error("loader: no Havok memory router on loader thread; background model loading disabled");
+					failed_.store(true, std::memory_order_release);
+					std::lock_guard lock(mutex_);
+					jobs_.clear();
+					return;
+				}
+				logger::info("loader: Havok loader thread started");
+				std::unordered_set<RE::FormID> warnedMat;
+				for (;;) {
+					PendingJob job;
+					{
+						std::unique_lock lock(mutex_);
+						wake_.wait(lock, [this] { return !jobs_.empty(); });
+						job = std::move(jobs_.front());
+						jobs_.pop_front();
+					}
+					if (job.req.isLive && !job.req.isLive())
+						continue;
+
+					const auto t0 = Clock::now();
+					CloneResult res;
+					res.node = LoadCopy(job.req.model);
+					if (res.node && job.req.base) {
+						if (job.req.applyTextureSwaps)
+							res.swappedShapes = ApplyTextureSwaps(*res.node, job.req.base);
+						if (job.req.applyDirectionalMaterial) {
+							res.material = ApplyDirectionalMaterial(*res.node, job.req.base);
+							if ((res.material == DirectionalMaterial::kMultipass || res.material == DirectionalMaterial::kNoShape) &&
+								warnedMat.insert(job.req.base->GetFormID()).second) {
+								logger::warn("loader: base {:08X} ({}): {} (copy drawn without it)", job.req.base->GetFormID(), job.req.model,
+									res.material == DirectionalMaterial::kMultipass ? "multipass directional material not applied" : "no shape takes its directional material");
+							}
+						}
+					}
+					res.loadMs = std::chrono::duration<double, std::milli>(Clock::now() - t0).count();
+
+					if (job.req.isLive && !job.req.isLive())
+						continue;  // target vanished while loading: drop without bothering the main thread
+
+					std::lock_guard lock(mutex_);
+					ready_.push_back({ std::move(res), std::move(job.onReady) });
+				}
+			}
+
+			std::atomic<bool> installed_{ false };
+			std::atomic<bool> failed_{ false };
+			bool started_ = false;  // main thread only
+
+			std::mutex mutex_;
+			std::deque<PendingJob> jobs_;
+			std::deque<CompletedJob> ready_;
+			std::condition_variable wake_;
+
+			std::mutex detachMutex_;
+			std::vector<RE::NiPointer<RE::NiNode>> detaches_;
+		};
+
+		Loader& Singleton()
+		{
+			static auto* loader = new Loader();  // lives until process exit (detached loader thread)
+			return *loader;
+		}
+	}
+
+	RE::FormID ResolveFormId(std::string_view a_plugin, std::uint32_t a_local)
+	{
+		auto* dh = RE::TESDataHandler::GetSingleton();
+		if (!dh)
+			return 0;
+		const auto* file = dh->LookupModByName(a_plugin);
+		if (!file || (file->IsLight() ? file->GetSmallFileCompileIndex() : file->GetCompileIndex()) == 0xFF)
+			return 0;
+		return file->IsLight() ? (file->GetPartialIndex() << 12) | (a_local & 0xFFF) : (file->GetPartialIndex() << 24) | (a_local & 0xFFFFFF);
+	}
+
+	std::optional<std::uint32_t> ParseHex(std::string_view a_text)
+	{
+		std::uint32_t v = 0;
+		const auto [end, ec] = std::from_chars(a_text.data(), a_text.data() + a_text.size(), v, 16);
+		return ec == std::errc{} && end == a_text.data() + a_text.size() ? std::optional(v) : std::nullopt;
+	}
+
+	bool ShouldCullCopyForRef(RE::FormID a_ref)
+	{
+		auto* ref = RE::TESForm::LookupByID<RE::TESObjectREFR>(a_ref);
+		if (!ref)
+			return false;
+		if (ref->IsDisabled())
+			return true;  // disabled in worldstate: never show a copy in place of it
+		if (!ref->Is3DLoaded())
+			return false;
+		auto* cell = ref->GetParentCell();
+		if (!cell || !cell->IsAttached())
+			return false;
+		auto* root = ref->Get3D();
+		auto* fade = root ? root->AsFadeNode() : nullptr;
+		return !fade || fade->GetRuntimeData().currentFade >= 1.0f;
+	}
+
+	std::size_t ApplyTextureSwaps(RE::NiAVObject& a_copy, const RE::TESBoundObject* a_base)
+	{
+		if (!a_base)
+			return 0;
+		auto* model = skyrim_cast<RE::TESModel*>(const_cast<RE::TESBoundObject*>(a_base));
+		auto* swap = model ? model->GetAsModelTextureSwap() : nullptr;
+		if (!swap || !swap->alternateTextures || swap->numAlternateTextures == 0)
+			return 0;
+
+		std::vector<RE::BSGeometry*> geoms;
+		RE::BSVisit::TraverseScenegraphGeometries(&a_copy, [&](RE::BSGeometry* a_geo) {
+			if (a_geo)
+				geoms.push_back(a_geo);
+			return RE::BSVisit::BSVisitControl::kContinue;
+		});
+		if (geoms.empty())
+			return 0;
+
+		std::size_t swapped = 0;
+		for (std::uint32_t i = 0; i < swap->numAlternateTextures; ++i) {
+			const auto& alt = swap->alternateTextures[i];
+			if (!alt.textureSet || alt.name3D.empty())
+				continue;
+
+			// Match by 3D index + name first (handles NIFs where several shapes share a name),
+			// then fall back to exact case-insensitive name match.
+			RE::BSGeometry* target = nullptr;
+			if (alt.index3D < geoms.size() && _stricmp(geoms[alt.index3D]->name.c_str(), alt.name3D.c_str()) == 0) {
+				target = geoms[alt.index3D];
+			} else {
+				for (auto* g : geoms) {
+					if (_stricmp(g->name.c_str(), alt.name3D.c_str()) == 0) {
+						target = g;
+						break;
+					}
+				}
+			}
+			if (!target)
+				continue;
+
+			auto* shader = netimmerse_cast<RE::BSLightingShaderProperty*>(target->GetGeometryRuntimeData().shaderProperty.get());
+			if (!shader || !shader->material || shader->material->GetType() != RE::BSShaderMaterial::Type::kLighting)
+				continue;
+			auto* oldMat = static_cast<RE::BSLightingShaderMaterialBase*>(shader->material);
+			auto* created = oldMat->Create();
+			if (!created)
+				continue;
+			auto* newMat = static_cast<RE::BSLightingShaderMaterialBase*>(created);
+			newMat->CopyMembers(oldMat);
+			newMat->OnLoadTextureSet(0, alt.textureSet);
+			shader->SetMaterial(newMat, true);
+			if (shader->material != newMat) {
+				delete newMat;
+				continue;
+			}
+			shader->SetupGeometry(target);
+			++swapped;
+		}
+		return swapped;
+	}
+
+	std::size_t StartCloneAnimations(RE::NiAVObject* a_root)
+	{
+		if (!a_root)
+			return 0;
+		RE::NiTimeController::StartAnimations(a_root);
+
+		auto scoreSequence = [](const RE::NiControllerSequence* a_seq, std::size_t a_total) -> int {
+			if (!a_seq)
+				return -1;
+			std::string name = a_seq->name.c_str() ? a_seq->name.c_str() : "";
+			for (auto& c : name)
+				c = static_cast<char>(std::tolower(static_cast<unsigned char>(c)));
+			if (name == "animidle" || name == "idle" || name == "spin" || name == "loop")
+				return 4;
+			if (name.find("idle") != std::string::npos || name.find("spin") != std::string::npos || name.find("loop") != std::string::npos)
+				return 3;
+			if (a_seq->cycleType == RE::NiTimeController::CycleType::kLoop)
+				return 2;
+			return a_total == 1 ? 1 : -1;
+		};
+
+		std::size_t activated = 0;
+		RE::BSVisit::TraverseScenegraphObjects(a_root, [&](RE::NiAVObject* a_obj) {
+			for (auto* c = a_obj->GetControllers(); c; c = c->GetNext()) {
+				auto* mgr = c->AsNiControllerManager();
+				if (!mgr)
+					continue;
+				mgr->flags.set(RE::NiTimeController::Flag::kActive);
+				if (!mgr->activeSequences.empty() || mgr->sequenceArray.empty())
+					continue;
+				RE::NiControllerSequence* best = nullptr;
+				int bestScore = 0;
+				const std::size_t n = mgr->sequenceArray.size();
+				for (std::uint16_t i = 0; i < mgr->sequenceArray.size(); ++i) {
+					auto* seq = mgr->sequenceArray[i].get();
+					const int sc = scoreSequence(seq, n);
+					if (sc > bestScore) {
+						bestScore = sc;
+						best = seq;
+					}
+				}
+				if (best && best->Activate(0, true, 1.0f, 0.0f, nullptr, false))
+					++activated;
+			}
+			return RE::BSVisit::BSVisitControl::kContinue;
+		});
+		return activated;
+	}
+
+	void StartCloneLoader()
+	{
+		Singleton().EnsureInstalled();
+	}
+
+	bool CloneLoaderFailed()
+	{
+		return Singleton().Failed();
+	}
+
+	void QueueCloneLoad(CloneRequest a_req, std::function<void(CloneResult)> a_onReady)
+	{
+		Singleton().EnsureInstalled();
+		Singleton().Enqueue(std::move(a_req), std::move(a_onReady));
+	}
+
+	void QueueDetach(RE::NiPointer<RE::NiNode> a_node)
+	{
+		Singleton().EnqueueDetach(std::move(a_node));
+	}
+
+	std::size_t CloneLoaderQueued()
+	{
+		return Singleton().Queued();
+	}
+}

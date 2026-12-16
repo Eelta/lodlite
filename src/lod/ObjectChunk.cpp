@@ -1,0 +1,772 @@
+#include "ObjectChunk.h"
+#include "ImageIo.h"
+#include "util/Text.h"
+
+#include "LodCover.h"
+#include "ModelShapes.h"
+
+#include "esp/Format.h"
+
+#include <algorithm>
+#include <cfloat>
+#include <charconv>
+#include <cmath>
+#include <format>
+#include <unordered_map>
+
+namespace lodlite::lod {
+
+namespace {
+	constexpr float kCell = 4096.0f;
+
+	// LOD shader flags, as in the engine-format chunks.
+	constexpr uint32_t kObjFlags1 = 0x80000300;   // ZBuffer_Test | Receive_Shadows | Cast_Shadows
+	constexpr uint32_t kObjFlags2 = 0x00000025;   // ZBuffer_Write | LOD_Objects | Vertex_Colors
+	constexpr uint32_t kPassFlags1 = 0x80000000;  // ZBuffer_Test
+	constexpr uint32_t kPassFlags2 = 0x00000021;  // ZBuffer_Write | Vertex_Colors
+
+	Mat3 mul(const Mat3& a, const Mat3& b)
+	{
+		Mat3 r{};
+		for (int i = 0; i < 3; ++i)
+			for (int j = 0; j < 3; ++j)
+				for (int k = 0; k < 3; ++k)
+					r[i][j] += a[i][k] * b[k][j];
+		return r;
+	}
+
+	Mat3 axis(int a, float t)
+	{
+		const float c = std::cos(t), s = std::sin(t);
+		switch (a) {
+		case 0: return {{{1, 0, 0}, {0, c, -s}, {0, s, c}}};
+		case 1: return {{{c, 0, s}, {0, 1, 0}, {-s, 0, c}}};
+		default: return {{{c, -s, 0}, {s, c, 0}, {0, 0, 1}}};
+		}
+	}
+
+	std::array<float, 3> apply(const Mat3& m, const std::array<float, 3>& v)
+	{
+		return {m[0][0] * v[0] + m[0][1] * v[1] + m[0][2] * v[2],
+			m[1][0] * v[0] + m[1][1] * v[1] + m[1][2] * v[2],
+			m[2][0] * v[0] + m[2][1] * v[1] + m[2][2] * v[2]};
+	}
+
+	// Normals for meshes that have none: area-weighted face normals.
+	// True when every point of the triangle lies kGroundClipDepth under the ground or kWaterClipDepth
+	// under the water surface: sampled on a
+	// barycentric grid about every 256 units, so a long triangle over a ridge is not cut.
+	bool buriedTriangle(const world::Terrain& terrain, const std::array<float, 3>& a, const std::array<float, 3>& b, const std::array<float, 3>& c)
+	{
+		auto len = [](const std::array<float, 3>& p, const std::array<float, 3>& q) { return std::hypot(p[0] - q[0], p[1] - q[1]); };
+		const int n = std::clamp(static_cast<int>(std::ceil(std::max({len(a, b), len(b, c), len(c, a)}) / 256.0f)), 1, 32);
+		for (int i = 0; i <= n; ++i)
+			for (int j = 0; i + j <= n; ++j) {
+				const float u = float(i) / n, v = float(j) / n, w = 1 - u - v;
+				const float x = a[0] * w + b[0] * u + c[0] * v, y = a[1] * w + b[1] * u + c[1] * v, z = a[2] * w + b[2] * u + c[2] * v;
+				const auto ground = terrain.height(x, y), water = terrain.water(x, y);
+				if (!(ground && z < *ground - kGroundClipDepth) && !(water && z < *water - kWaterClipDepth))
+					return false;
+			}
+		return true;
+	}
+
+	std::vector<std::array<float, 3>> faceNormals(const nif::Mesh& m)
+	{
+		std::vector<std::array<float, 3>> n(m.positions.size(), {0, 0, 0});
+		for (auto& t : m.triangles) {
+			auto& a = m.positions[t[0]];
+			auto& b = m.positions[t[1]];
+			auto& c = m.positions[t[2]];
+			const float ux = b[0] - a[0], uy = b[1] - a[1], uz = b[2] - a[2];
+			const float vx = c[0] - a[0], vy = c[1] - a[1], vz = c[2] - a[2];
+			const std::array<float, 3> f{uy * vz - uz * vy, uz * vx - ux * vz, ux * vy - uy * vx};
+			for (auto i : t)
+				for (int k = 0; k < 3; ++k) n[i][k] += f[k];
+		}
+		for (auto& v : n) {
+			const float l = std::sqrt(v[0] * v[0] + v[1] * v[1] + v[2] * v[2]);
+			v = l > 0 ? std::array<float, 3>{v[0] / l, v[1] / l, v[2] / l} : std::array<float, 3>{0, 0, 1};
+		}
+		return n;
+	}
+
+	bool alphaTested(const nif::Material& m) { return m.hasAlpha && (m.alphaFlags & 0x200); }
+}
+
+namespace {
+	std::string meshesPath(std::string_view p)
+	{
+		std::string s = vfs::normalizePath(p);
+		return s.starts_with("meshes\\") ? s : "meshes\\" + s;
+	}
+
+	// Model family of a LOD model path: file name without folder, extension, CRC and the
+	// _lod[_N[variant]] suffix ("mountaincliff02_lod_0l.nif" -> "mountaincliff02").
+	std::string lodFamily(std::string_view path)
+	{
+		std::string s = lower(path.substr(path.find_last_of("\\/") + 1));
+		if (s.ends_with(".nif"))
+			s.resize(s.size() - 4);
+		const size_t lod = s.rfind("_lod");
+		if (lod != std::string::npos)
+			s.resize(lod);
+		if (s.size() > 9 && s[s.size() - 9] == '_' && std::all_of(s.end() - 8, s.end(), [](char c) { return isxdigit(static_cast<unsigned char>(c)); }))
+			s.resize(s.size() - 9);  // _<CRC32>
+		return s;
+	}
+}
+
+std::optional<LodModelChoice> chooseLodModel(const world::BaseObject& base, int levelIdx, const LodModelIndex* lodModels, const vfs::AssetSource& assets)
+{
+	std::optional<LodModelChoice> byName;
+	if (lodModels) {
+		if (auto p = lodModels->find(base.model, levelIdx, assets))
+			byName = LodModelChoice{*p, "file name"};
+		else
+			for (const auto& earlier : base.earlierModels)
+				if (auto e = lodModels->find(earlier, levelIdx, assets)) {
+					byName = LodModelChoice{*e, "file name (earlier model)"};
+					break;
+				}
+	}
+	const std::string& mnam = base.kind == world::BaseKind::Static ? base.lod[levelIdx] : std::string();
+	// The record's own assignment is the more specific choice when it names the same model
+	// family as the file-name match: snow variants (_lod_0l / _lod_0h, light and heavy snow)
+	// and a finer level than the numbered files fill in (mountains: level 0 model at LOD4,
+	// where the numbered files start at _lod_1). A family that differs is an assignment for a
+	// model the record no longer uses: the file-name match wins.
+	if (!mnam.empty() && (!byName || lodFamily(mnam) == lodFamily(byName->path)) && assets.stamp(meshesPath(mnam)))
+		return LodModelChoice{mnam, "MNAM"};
+	if (byName)
+		return byName;
+	if (!mnam.empty())
+		return LodModelChoice{mnam, "MNAM"};
+	return std::nullopt;
+}
+
+bool objectLodCandidate(world::BaseKind k)
+{
+	using B = world::BaseKind;
+	return k == B::Static || k == B::MovableStatic || k == B::Tree || k == B::Activator || k == B::Furniture;
+}
+
+std::vector<ChildWorldLod> childWorldLod(const world::WorldModel& model, uint32_t worldId)
+{
+	std::vector<ChildWorldLod> r;
+	const auto* parent = model.worlds.contains(worldId) ? &model.worlds.at(worldId) : nullptr;
+	if (!parent)
+		return r;
+	const ParentTwins twins(model, parent, worldRefs(parent, {}));
+	for (auto& [id, c] : model.children(worldId)) {
+		ChildWorldLod w{c};
+		if (!(c->parentFlags & world::kParentUseLod)) {
+			r.push_back(w);
+			continue;
+		}
+		for (auto& [rid, p] : c->refs) {
+			auto b = model.bases.find(p.base);
+			if (b == model.bases.end() || !objectLodCandidate(b->second.kind) || b->second.model.empty() || !p.alwaysPresent())
+				continue;
+			++w.candidates;
+			w.twins += twins.contains(&p);
+		}
+		w.merged = w.candidates == 0 || w.twins < w.candidates * kParentCopyShare;
+		r.push_back(w);
+	}
+	return r;
+}
+
+std::vector<const world::Worldspace*> mergedChildren(const world::WorldModel& model, uint32_t worldId)
+{
+	std::vector<const world::Worldspace*> r;
+	for (auto& w : childWorldLod(model, worldId))
+		if (w.merged)
+			r.push_back(w.world);
+	return r;
+}
+
+int lodLevelIndex(int level) { return level == 4 ? 0 : level == 8 ? 1 : level == 16 ? 2 : 3; }
+
+float chunkScale(int level) { return static_cast<float>(level); }
+
+std::array<float, 3> chunkCorner(int x, int y) { return {x * kCell, y * kCell, 0.0f}; }
+
+uint32_t chunkSegmentCount(int level) { return level == 4 ? 16 : 1; }
+
+std::string chunkFileName(std::string_view world, int level, int x, int y) { return std::format("{}.{}.{}.{}.bto", world, level, x, y); }
+
+std::optional<ChunkName> parseChunkFileName(std::string_view name)
+{
+	if (name.size() < 4 || !iequals(name.substr(name.size() - 4), ".bto"))
+		return std::nullopt;
+	name.remove_suffix(4);
+	int v[3]{};
+	for (int i = 2; i >= 0; --i) {
+		const size_t dot = name.rfind('.');
+		const char* end = name.data() + name.size();
+		if (dot == std::string_view::npos)
+			return std::nullopt;
+		const auto [ptr, ec] = std::from_chars(name.data() + dot + 1, end, v[i]);
+		if (ec != std::errc{} || ptr != end)  // the whole field: "0x" is not 0
+			return std::nullopt;
+		name = name.substr(0, dot);
+	}
+	if (name.empty())
+		return std::nullopt;
+	return ChunkName{std::string(name), v[0], v[1], v[2]};
+}
+
+std::vector<std::pair<ChunkName, std::filesystem::path>> objectChunkFiles(const std::filesystem::path& dir, std::string_view world)
+{
+	std::vector<std::pair<ChunkName, std::filesystem::path>> out;
+	std::error_code ec;
+	for (const auto& e : std::filesystem::directory_iterator(dir, ec))
+		if (auto c = parseChunkFileName(e.path().filename().string()); c && iequals(c->world, world))
+			out.emplace_back(std::move(*c), e.path());
+	return out;
+}
+
+std::vector<std::string> checkObjectLodChunk(const nif::ObjectLodInfo& info, const ChunkName& chunk)
+{
+	std::vector<std::string> problems;
+	if (info.rootType != "NiNode" || info.rootName != "obj")
+		problems.push_back(std::format("root {} '{}'", info.rootType, info.rootName));
+	if (info.shapes.empty())
+		problems.push_back("no shapes");
+	const auto corner = chunkCorner(chunk.x, chunk.y);
+	for (auto& s : info.shapes) {
+		const std::string tag = std::format("shape '{}'", s.name);
+		std::string_view stem = s.name;
+		const bool large = stem.ends_with("-LargeRef");
+		if (large)
+			stem.remove_suffix(9);
+		if (!std::ranges::contains(kObjectLodShapeNames, stem))
+			problems.push_back(tag + " unknown name");
+		if (large != s.largeRefData)
+			problems.push_back(tag + (large ? " without DOLRED data" : " with DOLRED data"));
+		if (s.type != "BSSubIndexTriShape" || s.parentType != "BSMultiBoundNode")
+			problems.push_back(std::format("{} is {} under {}", tag, s.type, s.parentType));
+		if (!s.vertices || !s.triangles)
+			problems.push_back(tag + " empty");
+		if (s.diffuse.empty())
+			problems.push_back(tag + " no diffuse");
+		if (s.scale != chunkScale(chunk.level) || s.translation[0] != corner[0] || s.translation[1] != corner[1])
+			problems.push_back(std::format("{} scale {} at {},{} (chunk: {} at {},{})", tag, s.scale, s.translation[0], s.translation[1], chunkScale(chunk.level), corner[0], corner[1]));
+		if (s.segments != chunkSegmentCount(chunk.level) || s.segmentTriangles != s.triangles || !s.segmentsInOrder)
+			problems.push_back(std::format("{} segments {} covering {} of {} triangles{}", tag, s.segments, s.segmentTriangles, s.triangles, s.segmentsInOrder ? "" : ", out of order"));
+	}
+	return problems;
+}
+
+uint8_t chunkSegment(const ChunkRequest& req, const std::array<int, 2>& cell)
+{
+	if (chunkSegmentCount(req.level) == 1)
+		return 0;
+	return static_cast<uint8_t>(std::clamp(cell[0] - req.x, 0, 3) * 4 + std::clamp(cell[1] - req.y, 0, 3));
+}
+
+std::string RotationConvention::name() const
+{
+	return std::format("{}{}{}{}", sign < 0 ? '-' : '+', "XYZ"[order[0]], "XYZ"[order[1]], "XYZ"[order[2]]);
+}
+
+std::vector<RotationConvention> RotationConvention::all()
+{
+	std::vector<RotationConvention> r;
+	std::array<int, 3> o{0, 1, 2};
+	do
+		for (float s : {-1.0f, 1.0f})
+			r.push_back({o, s});
+	while (std::next_permutation(o.begin(), o.end()));
+	return r;
+}
+
+Mat3 rotationMatrix(const std::array<float, 3>& angles, const RotationConvention& rc)
+{
+	const auto& o = rc.order;
+	return mul(mul(axis(o[0], rc.sign * angles[o[0]]), axis(o[1], rc.sign * angles[o[1]])), axis(o[2], rc.sign * angles[o[2]]));
+}
+
+void MeshCache::dropGroundBlend(std::vector<nif::Mesh>& meshes, const std::string& key, bool dressed)
+{
+	const size_t n = lod::dropGroundBlend(meshes);
+	if (!n)
+		return;
+	std::lock_guard lock(mutex_);
+	auto& c = groundBlend_[key];
+	if (dressed)
+		c.dressedMax = std::max(c.dressedMax, n);
+	else
+		c.file = n;
+}
+
+std::map<std::string, size_t> MeshCache::groundBlendModels() const
+{
+	std::lock_guard lock(mutex_);
+	std::map<std::string, size_t> r;
+	for (auto& [k, c] : groundBlend_)
+		r[k] = c.file + c.dressedMax;
+	return r;
+}
+
+namespace {
+	// A model's cache key: lower case, under meshes\.
+	std::string meshKey(const std::string& path)
+	{
+		std::string key = lower(path);
+		if (!key.starts_with("meshes\\") && !key.starts_with("meshes/"))
+			key = "meshes\\" + key;
+		return key;
+	}
+}
+
+const std::vector<nif::Mesh>* MeshCache::get(const std::string& path)
+{
+	const std::string key = meshKey(path);
+	{
+		std::lock_guard lock(mutex_);
+		if (auto it = cache_.find(key); it != cache_.end())
+			return it->second ? &*it->second : nullptr;
+	}
+	std::optional<std::vector<nif::Mesh>> meshes;  // parsed outside the lock; a racing thread's copy is dropped
+	if (const auto generated = parseAutoLodPath(key)) {
+		// Only the simplified copy is kept: full models are many and large.
+		if (autoLod_)
+			if (auto bytes = assets_.read(generated->second))
+				if (auto full = nif::readMeshes(*bytes))
+					if (auto s = simplifyModel(*full, generated->first, *autoLod_); !s.empty())
+						meshes = std::move(s);
+	}
+	else if (auto bytes = assets_.read(key))
+		meshes = nif::readMeshes(*bytes);
+	if (meshes) {
+		std::erase_if(*meshes, isRefractionShape);
+		dropGroundBlend(*meshes, key, false);
+	}
+	std::lock_guard lock(mutex_);
+	auto it = cache_.try_emplace(key, std::move(meshes)).first;
+	return it->second ? &*it->second : nullptr;
+}
+
+const std::vector<nif::Mesh>* MeshCache::dressed(const std::string& path, const std::string& fullModel, std::span<const TextureSwap> swaps)
+{
+	const auto* raw = get(path);
+	if (!raw || !materials_)
+		return raw;
+	Fnv swapList;
+	for (auto& s : swaps)
+		swapList.str(s.shape).str(s.diffuse).str(s.normal);
+	const std::tuple<std::string, std::string, uint64_t> key{lower(path), lower(fullModel), swaps.empty() ? 0 : swapList.h};
+	{
+		std::lock_guard lock(mutex_);
+		if (auto it = dressed_.find(key); it != dressed_.end())
+			return &it->second;
+	}
+	auto d = materials_->dress(*raw, fullModel, swaps);  // outside the lock; a racing thread's copy is dropped
+	dropGroundBlend(d, meshKey(path), true);
+	std::lock_guard lock(mutex_);
+	return &dressed_.try_emplace(key, std::move(d)).first->second;
+}
+
+MeshCache::Bounds MeshCache::bounds(const std::string& path)
+{
+	{
+		std::lock_guard lock(mutex_);
+		if (auto it = bounds_.find(lower(path)); it != bounds_.end())
+			return it->second;
+	}
+	Bounds b;
+	if (const auto* parts = get(path)) {
+		std::array<float, 3> lo{FLT_MAX, FLT_MAX, FLT_MAX}, hi{-FLT_MAX, -FLT_MAX, -FLT_MAX};
+		for (auto& m : *parts)
+			for (auto& v : m.positions)
+				for (int i = 0; i < 3; ++i) {
+					lo[i] = std::min(lo[i], v[i]);
+					hi[i] = std::max(hi[i], v[i]);
+				}
+		if (lo[0] <= hi[0])
+			b = {lo, hi};
+	}
+	std::lock_guard lock(mutex_);
+	return bounds_.try_emplace(lower(path), b).first->second;
+}
+
+float MeshCache::size(const std::string& path)
+{
+	const auto [lo, hi] = bounds(path);
+	return std::sqrt((hi[0] - lo[0]) * (hi[0] - lo[0]) + (hi[1] - lo[1]) * (hi[1] - lo[1]) + (hi[2] - lo[2]) * (hi[2] - lo[2]));
+}
+
+float MeshCache::reach(const std::string& path)
+{
+	const auto [lo, hi] = bounds(path);
+	float d = 0;
+	for (int i = 0; i < 3; ++i) {
+		const float e = std::max(std::abs(lo[i]), std::abs(hi[i]));
+		d += e * e;
+	}
+	return std::sqrt(d);
+}
+
+bool MeshCache::isLoadableTexture(const std::string& path)
+{
+	if (path.empty() || path.starts_with(kLodliteTextures))
+		return true;
+	const std::string key = lower(path);
+	{
+		std::lock_guard lock(mutex_);
+		if (auto it = ddsLoadable_.find(key); it != ddsLoadable_.end())
+			return it->second;
+	}
+	bool ok = true;
+	if (const auto bytes = assets_.read(path))
+		ok = render::isSkyrimLoadableDds(*bytes);
+	std::lock_guard lock(mutex_);
+	return ddsLoadable_.try_emplace(key, ok).first->second;
+}
+
+std::optional<LodModelChoice> refLodModel(const world::BaseObject& base, float scale, int level, const LodModelIndex* lodModels,
+	const vfs::AssetSource& assets, MeshCache& meshes, const AutoLodConfig* autoLod)
+{
+	const int li = lodLevelIndex(level);
+	auto choice = chooseLodModel(base, li, lodModels, assets);
+	if (!choice) {
+		// Only objects no mod gives any LOD model: a set that stops at a level was cut there on purpose.
+		if (autoLod && autoLod->enabled && autoLodCandidate(base)) {
+			for (int l = 0; l < 4; ++l)
+				if (l != li && chooseLodModel(base, l, lodModels, assets))
+					return std::nullopt;
+			return LodModelChoice{autoLodPath(base.model, li), "generated", true};
+		}
+		return std::nullopt;
+	}
+	if (li > 0 && meshes.size(choice->path) * scale >= kSkylineSize)
+		if (auto finer = chooseLodModel(base, li - 1, lodModels, assets))
+			return finer;
+	return choice;
+}
+
+std::vector<ChunkRef> worldRefs(const world::Worldspace* world, const std::vector<const world::Worldspace*>& merged)
+{
+	std::vector<ChunkRef> out;
+	auto add = [&](const world::Worldspace* w) {
+		for (auto& [id, r] : w->refs)
+			out.push_back({id, &r, w});
+	};
+	add(world);
+	for (auto* w : merged)
+		add(w);
+	std::ranges::sort(out, {}, &ChunkRef::id);
+	return out;
+}
+
+ParentTwins::ParentTwins(const world::WorldModel& model, const world::Worldspace* parent, const std::vector<ChunkRef>& refs) : model_(model)
+{
+	for (auto& r : refs)
+		if (r.world == parent && r.ref->alwaysPresent())
+			parentByModel_.emplace(modelOf(r.ref), r.ref);
+}
+
+std::string ParentTwins::modelOf(const world::Placement* p) const
+{
+	auto b = model_.bases.find(p->base);
+	return b == model_.bases.end() ? std::string() : lower(b->second.model);
+}
+
+bool ParentTwins::contains(const world::Placement* p) const
+{
+	auto [lo, hi] = parentByModel_.equal_range(modelOf(p));
+	for (auto it = lo; it != hi; ++it) {
+		const float dx = it->second->pos[0] - p->pos[0], dy = it->second->pos[1] - p->pos[1], dz = it->second->pos[2] - p->pos[2];
+		if (dx * dx + dy * dy + dz * dz < 64.0f)
+			return true;
+	}
+	return false;
+}
+
+bool isRockClutter(const world::BaseObject& base)
+{
+	return lower(base.model).find("landscape\\rocks\\") != std::string::npos;
+}
+
+std::optional<RefOutcome> classifyRef(const ChunkRequest& req, const ChunkRef& cr, const ParentTwins& twins, MeshCache& meshes)
+{
+	using K = RefOutcome::Kind;
+	const auto& [id, r, world] = cr;
+	auto b = req.model->bases.find(r->base);
+	if (b == req.model->bases.end() || !objectLodCandidate(b->second.kind))
+		return std::nullopt;
+	const auto& base = b->second;
+	// Large refs of a merged child world (its RNAM) are large only inside that world: from
+	// the parent they are never loaded as full models, so -LargeRef LOD (hidden near the
+	// player in favour of the loaded model) would leave a hole.
+	const bool large = world == req.world && (req.largeRefs ? *req.largeRefs : req.world->largeRefs).contains(id);
+	RefOutcome o{id, r, &base, world, K::Built, large};
+	bool generated = false;
+	if (auto c = refLodModel(base, r->scale, req.level, req.lodModels, *req.assets, meshes, req.autoLod)) {
+		o.model = std::move(c->path);
+		o.source = c->source;
+		generated = c->generated;
+	}
+	if (r->flags & esp::RecFlag::Deleted) o.kind = K::Deleted;
+	else if (r->startsDisabled) o.kind = K::Disabled;
+	else if (r->switchable) o.kind = K::Switchable;
+	else if (req.dynamicRefs && req.dynamicRefs->contains(id)) o.kind = K::Dynamic;
+	else if (world != req.world && twins.contains(r)) o.kind = K::Duplicate;
+	else if (o.model.empty() && base.kind == world::BaseKind::Tree && !base.model.empty()) o.kind = K::Tree;
+	else if (o.model.empty()) o.kind = K::NoLodModel;
+	else if (generated && (!meshes.get(o.model) || meshes.size(o.model) * r->scale < req.autoLod->minSize[lodLevelIndex(req.level)])) {
+		o.kind = K::NoLodModel;  // nothing solid to simplify, over budget, or too small to show at this level
+		o.model.clear();
+	}
+	else if (!meshes.get(o.model)) o.kind = K::MissingModel;
+	else if (isRockClutter(base) && meshes.size(o.model) * r->scale < kMinClutterSize) o.kind = K::SmallClutter;
+	return o;
+}
+
+namespace {
+	// The refs of a request that lists none: every ref of the world and its merged children in the
+	// chunk's cells, by FormID (deterministic output).
+	std::vector<ChunkRef> collectChunkRefs(const ChunkRequest& req)
+	{
+		std::vector<ChunkRef> collected;
+		auto collect = [&](const world::Worldspace* w) {
+			for (auto& [id, r] : w->refs) {
+				const auto c = r.cell();
+				if (c[0] >= req.x && c[0] < req.x + req.level && c[1] >= req.y && c[1] < req.y + req.level)
+					collected.push_back({id, &r, w});
+			}
+		};
+		collect(req.world);
+		for (auto* w : req.merged)
+			collect(w);
+		std::ranges::sort(collected, {}, &ChunkRef::id);
+		return collected;
+	}
+
+	bool fitsOneShape(const nif::Mesh& m) { return m.positions.size() <= nif::kMaxShapeVertices && m.triangles.size() <= nif::kMaxShapeTriangles; }
+
+	// The terrain that clips a ref's parts: the chunk's own world only (none: nothing is clipped).
+	const world::Terrain* clipTerrain(const ChunkRequest& req, const ChunkRef& cr) { return cr.world == req.world ? req.terrain : nullptr; }
+
+	std::vector<std::array<float, 3>> worldPositions(const nif::Mesh& m, const world::Placement& r, const Mat3& rot)
+	{
+		std::vector<std::array<float, 3>> wp(m.positions.size());
+		for (size_t i = 0; i < wp.size(); ++i) {
+			auto& v = m.positions[i];
+			auto w = apply(rot, {v[0] * r.scale, v[1] * r.scale, v[2] * r.scale});
+			wp[i] = {w[0] + r.pos[0], w[1] + r.pos[1], w[2] + r.pos[2]};
+		}
+		return wp;
+	}
+
+	// The triangles of a placed part that clipping keeps (all of them when 'clip' is null). The build
+	// and the atlas planning both go through it: a part left with none gets no shape and no slot.
+	std::vector<std::array<uint32_t, 3>> keptTriangles(const nif::Mesh& m, const std::vector<std::array<float, 3>>& wp, const world::Terrain* clip)
+	{
+		std::vector<std::array<uint32_t, 3>> tris;
+		tris.reserve(m.triangles.size());
+		for (auto& t : m.triangles)
+			if (!clip || !buriedTriangle(*clip, wp[t[0]], wp[t[1]], wp[t[2]]))
+				tris.push_back({t[0], t[1], t[2]});
+		return tris;
+	}
+}
+
+std::vector<nif::LodShape> buildObjectChunk(const ChunkRequest& req, MeshCache& meshes, ChunkStats* stats)
+{
+	ChunkStats st;
+
+	std::vector<nif::LodShape> out;
+	std::unordered_map<std::string, size_t> open;  // group key -> shape being filled
+
+	const std::vector<ChunkRef> collected = req.refs ? std::vector<ChunkRef>{} : collectChunkRefs(req);
+	const std::vector<ChunkRef>& refs = req.refs ? *req.refs : collected;
+
+	const ParentTwins twins(*req.model, req.world, refs);
+
+	// Counts a texture a shape names that no mod or archive has (ChunkStats::missingTextures).
+	auto checkTexture = [&](const std::string& t) {
+		if (t.empty() || !req.assets)
+			return;
+		std::string p = texturesPath(t);
+		if (!p.starts_with(kLodliteTextures) && !req.assets->stamp(p))  // (lodlite's own are written by this build)
+			++st.missingTextures[std::move(p)];
+	};
+
+	using K = RefOutcome::Kind;
+	for (auto& cr : refs) {
+		auto oc = classifyRef(req, cr, twins, meshes);
+		if (!oc)
+			continue;
+		const world::Placement* r = cr.ref;
+		const bool large = oc->large;
+		const uint8_t segment = chunkSegment(req, r->cell());
+		if (oc->kind == K::Tree)
+			st.trees.push_back({oc->base->model, r->pos, rotationMatrix(r->rot, req.rotation), r->scale, large, segment, st.outcomes.size()});
+		if (oc->kind == K::MissingModel)
+			++st.missingModels[lower(oc->model)];
+		if (oc->kind != K::Built) {
+			st.outcomes.push_back(std::move(*oc));
+			continue;
+		}
+		const auto* parts = meshes.dressed(oc->model, oc->base->model, textureSwaps(*req.model, *oc->base));
+		const size_t outcomeIdx = st.outcomes.size();
+		st.outcomes.push_back(std::move(*oc));
+		++st.refs;
+		st.largeRefs += large;
+		const Mat3 rot = rotationMatrix(r->rot, req.rotation);
+
+		const world::Terrain* clip = clipTerrain(req, cr);
+		for (auto& m : *parts) {
+			if (!fitsOneShape(m))
+				continue;
+			const auto wp = worldPositions(m, *r, rot);
+			const auto tris = keptTriangles(m, wp, clip);
+			st.clippedTriangles += m.triangles.size() - tris.size();
+			if (tris.empty())
+				continue;
+			// Vertices kept, in their order: all of them unless triangles were clipped.
+			std::vector<uint32_t> used, remap(wp.size(), 0);
+			{
+				std::vector<char> keep(wp.size(), tris.size() == m.triangles.size());
+				for (auto& t : tris)
+					for (auto i : t)
+						keep[i] = 1;
+				for (uint32_t i = 0; i < wp.size(); ++i)
+					if (keep[i]) {
+						remap[i] = static_cast<uint32_t>(used.size());
+						used.push_back(i);
+					}
+			}
+			const bool pass = alphaTested(m.material);
+			const Cover cover = pass || !req.covers ? Cover::None : req.covers->of(*st.outcomes[outcomeIdx].base);  // no passthru snow shape
+			// A part inside one texture repeat draws from the atlas page that holds its texture.
+			const AtlasSlot* placed = nullptr;
+			std::array<float, 2> shift{};
+			if (req.atlas)
+				if (const auto sh = atlasUvShift(m); sh && (placed = req.atlas->find(atlasKey(m.material, pass))))
+					shift = *sh;
+			// Guard against unloadable raw DDS formats (e.g. BC6H HDR or corrupt headers) on
+			// non-atlased shapes: Skyrim SE crashes or corrupts when sampling them directly.
+			std::string rawNormal = m.material.textures[1];
+			if (!placed) {
+				const std::string diffPath = texturesPath(m.material.textures[0]);
+				if (!diffPath.empty() && !diffPath.starts_with(kLodliteTextures) && req.assets && req.assets->stamp(diffPath) &&
+					!meshes.isLoadableTexture(diffPath)) {
+					++st.missingTextures[diffPath + " (unloadable DDS)"];
+					continue;
+				}
+				const std::string normPath = texturesPath(rawNormal);
+				if (!normPath.empty() && !normPath.starts_with(kLodliteTextures) && req.assets && req.assets->stamp(normPath) &&
+					!meshes.isLoadableTexture(normPath)) {
+					rawNormal.clear();
+				}
+			}
+			const std::string key = placed ? std::format("atlas {}|{}|{}|{}", placed->page, pass, large, static_cast<int>(cover))
+										   : std::format("{}|{}|{}|{}|{}", lower(m.material.textures[0]), lower(rawNormal), pass, large, static_cast<int>(cover));
+			auto slot = open.find(key);
+			if (slot == open.end() || !nif::shapeHasRoom(out[slot->second], used.size(), tris.size())) {
+				nif::LodShape s;
+				s.name = pass ? "objpassthru" : coverShapeName(cover);
+				s.diffuse = placed ? req.atlas->diffusePath(placed->page) : m.material.textures[0];
+				s.normal = placed ? req.atlas->normalPath(placed->page) : rawNormal;
+				if (!placed) {
+					checkTexture(s.diffuse);
+					checkTexture(s.normal);
+					if (s.normal.empty()) {  // (an atlas page has a normal for every slot)
+						s.normal = kFlatNormalTexture;
+						++st.flatNormalShapes;
+					}
+				}
+				s.flags1 = pass ? kPassFlags1 : kObjFlags1;
+				s.flags2 = pass ? kPassFlags2 : kObjFlags2;
+				s.largeRef = large;
+				out.push_back(std::move(s));
+				slot = open.insert_or_assign(key, out.size() - 1).first;
+			}
+			auto& s = out[slot->second];
+			const uint32_t first = static_cast<uint32_t>(s.positions.size());
+			st.outcomes[outcomeIdx].spans.push_back({static_cast<uint32_t>(slot->second), first, static_cast<uint32_t>(used.size())});
+			if (placed)
+				st.atlasSlots.insert(placed->id);
+			const auto normals = m.normals.empty() ? faceNormals(m) : m.normals;
+			const auto& uvScale = m.material.uvScale;
+			const auto& uvOff = m.material.uvOffset;
+			for (uint32_t i : used) {
+				s.positions.push_back(wp[i]);
+				s.normals.push_back(apply(rot, normals[i]));
+				std::array<float, 2> uv{0, 0};
+				if (!m.uvs.empty())
+					uv = {m.uvs[i][0] * uvScale[0] + uvOff[0], m.uvs[i][1] * uvScale[1] + uvOff[1]};
+				s.uvs.push_back(placed ? req.atlas->map(*placed, {uv[0] - shift[0], uv[1] - shift[1]}) : uv);
+				s.colors.push_back(m.colors.empty() ? std::array<float, 4>{1, 1, 1, 1} : m.colors[i]);
+			}
+			for (auto& t : tris)
+				s.triangles.push_back({remap[t[0]] + first, remap[t[1]] + first, remap[t[2]] + first});
+			s.segments.insert(s.segments.end(), tris.size(), segment);
+		}
+	}
+	for (auto& s : out) {
+		st.vertices += s.positions.size();
+		st.triangles += s.triangles.size();
+	}
+	st.shapes = out.size();
+	if (stats)
+		*stats = std::move(st);
+	return out;
+}
+
+
+ChunkPlan planChunk(const ChunkRequest& req, MeshCache& meshes)
+{
+	const std::vector<ChunkRef> collected = req.refs ? std::vector<ChunkRef>{} : collectChunkRefs(req);
+	const std::vector<ChunkRef>& refs = req.refs ? *req.refs : collected;
+	const ParentTwins twins(*req.model, req.world, refs);
+	ChunkPlan plan;
+	auto& keys = plan.atlasKeys;
+	for (auto& cr : refs) {
+		const auto oc = classifyRef(req, cr, twins, meshes);
+		if (!oc || oc->kind != RefOutcome::Kind::Built)
+			continue;
+		const auto* parts = meshes.dressed(oc->model, oc->base->model, textureSwaps(*req.model, *oc->base));
+		if (!parts)
+			continue;
+		// Only the parts the build keeps: clipping drops a part whose triangles are all buried.
+		const world::Terrain* clip = clipTerrain(req, cr);
+		const Mat3 rot = rotationMatrix(cr.ref->rot, req.rotation);
+		for (auto& m : *parts) {
+			// Every part, as dressing lists the PBR and TexGen textures to write for all of them.
+			for (auto& t : m.material.textures)
+				if (t.size() > kLodliteTextures.size() && iequals(std::string_view(t).substr(0, kLodliteTextures.size()), kLodliteTextures))
+					plan.textures.insert(lower(t));
+			if (!fitsOneShape(m) || !atlasUvShift(m))
+				continue;
+			AtlasKey key = atlasKey(m.material, alphaTested(m.material));
+			if (!keys.contains(key) && !keptTriangles(m, worldPositions(m, *cr.ref, rot), clip).empty())
+				keys.insert(std::move(key));
+		}
+	}
+	return plan;
+}
+
+const char* outcomeName(RefOutcome::Kind k)
+{
+	using K = RefOutcome::Kind;
+	switch (k) {
+	case K::Built: return "built";
+	case K::NoLodModel: return "no LOD model for this level";
+	case K::MissingModel: return "LOD model file not found";
+	case K::Tree: return "tree (to tree LOD)";
+	case K::Disabled: return "initially disabled";
+	case K::Switchable: return "enable parent (state changes in game)";
+	case K::Dynamic: return "dynamic (animated or quest-switched)";
+	case K::Deleted: return "deleted";
+	case K::Duplicate: return "duplicate of a parent-world ref";
+	case K::SmallClutter: return "small rock clutter (no LOD)";
+	}
+	return "?";
+}
+
+}

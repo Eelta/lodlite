@@ -1,0 +1,140 @@
+#pragma once
+// Object LOD for a whole worldspace: every chunk of the requested levels, rebuilt only when
+// its inputs change. Each chunk's inputs (its references, their base objects, the LOD model
+// files they resolve to, tree impostors and the atlas layout) are hashed; a manifest next to
+// the output keeps the hashes of the last build. This is the call the SKSE plugin makes at
+// game start; the CLI runs it offline against an MO2 instance.
+#include "AutoLod.h"
+#include "DynamicLod.h"
+#include "LodMaterials.h"
+#include "LodModels.h"
+#include "LodSettings.h"
+#include "MidRing.h"
+#include "PbrPatcher.h"
+#include "ObjectChunk.h"
+#include "TreeBillboards.h"
+#include "TreeImpostors.h"
+
+#include <filesystem>
+#include <functional>
+#include <map>
+
+namespace lodlite::render {
+class Gpu;
+}
+
+namespace lodlite::lod {
+
+struct TerrainLodConfig;
+
+struct WorldLodConfig {
+	AutoLodConfig autoLod;  // generated LOD models for objects that have none
+	std::vector<int> levels{4, 8, 16};
+	TreeLodRules treeRules;
+	unsigned threads = 0;  // 0: one per hardware thread
+	RotationConvention rotation;
+	ObjectAtlasConfig atlas;
+	LargeRefMode largeRefs = LargeRefMode::Ring;  // what -LargeRef shapes hold (MidRing)
+	bool lodPickFit = true;  // LodModelIndex::build(pickByFit): in the shared key, so a switch re-checks every chunk
+};
+
+struct WorldLodInputs {
+	const world::WorldModel* model = nullptr;
+	uint32_t worldId = 0;
+	const LodModelIndex* lodModels = nullptr;
+	const vfs::AssetSource* assets = nullptr;
+	TreeImpostorCache* impostors = nullptr;  // null: no tree billboards
+	render::Gpu* gpu = nullptr;              // atlas compression (null: CPU)
+	std::filesystem::path out;               // Data-relative files go below it: a mod folder, or the runtime cache
+	bool standIns = true;                    // level-4 stand-in models for merged child worlds (StandIns)
+	const world::Terrain* terrain = nullptr;  // clips object triangles under the ground (null: none)
+	const TexGenRules* texGen = nullptr;      // LOD textures stitched from current textures (null: LOD models' own)
+	const PbrPatcher* pbr = nullptr;          // PGLite's TruePBR rules on full models (null: PGLite not active)
+	const DynamicModelIndex* dynamicModels = nullptr;  // dynamic / animated / night-glow LOD index (null: disabled)
+	LodSettings settings;                     // chunk grid origin and extent (LODSettings\\<world>.lod; default: cell 0,0, unbounded)
+};
+
+struct LevelStats {
+	size_t chunks = 0;     // chunks with candidate refs
+	size_t built = 0;      // inputs changed (or first build): written
+	size_t unchanged = 0;  // same inputs as the last build: skipped
+	size_t empty = 0;      // nothing to draw: no file
+	size_t removed = 0;    // files of chunks that no longer exist or became empty
+	size_t refs = 0, trees = 0, vertices = 0, triangles = 0;  // of the chunks built in this run
+	size_t clippedTriangles = 0;  // under the terrain, in the chunks built in this run
+};
+
+struct WorldLodStats {
+	std::map<int, LevelStats> levels;
+	size_t treeModels = 0, atlasModels = 0;
+	uint32_t atlasWidth = 0, atlasHeight = 0;
+	bool atlasWritten = false;
+	std::map<std::string, size_t> missingModels;  // LOD model files that could not be read -> refs
+	std::map<std::string, size_t> missingTextures;  // textures no mod or archive has -> parts naming them (ChunkStats)
+	size_t flatNormalShapes = 0;                    // shapes given kFlatNormalTexture
+	size_t standInCells = 0;                      // stand-in models written in this run (StandIns)
+	size_t standInListCells = 0;                  // cells in lodlite\<world>.standins
+	bool standInListWritten = false;
+	bool standInPluginRemoved = false;            // lodlite.esp of a build before 2026-11-18 deleted
+	RingList ring;                                // lodlite\<world>.ring (MidRing; ring mode)
+	bool ringListRemoved = false;                 // engine mode: a ring list of an earlier build deleted
+	DynamicStats dynamic;                         // lodlite\<world>.dynamic (DynamicLod)
+	PbrLodTextureStats pbrTextures;               // LOD copies of PBR albedo (LodMaterials)
+	TexGenTextureStats texGenTextures;            // stitched LOD textures (TexGenTextures)
+	ObjectAtlasStats objectAtlas;                 // object LOD atlas (ObjectAtlas)
+	unsigned threads = 0;
+	double collectSeconds = 0, treeSeconds = 0, chunkSeconds = 0, textureSeconds = 0, atlasSeconds = 0, totalSeconds = 0;
+};
+
+// Data-relative locations of the outputs.
+std::string objectChunkPath(std::string_view worldEditorId, int level, int x, int y);
+std::string treeAtlasPath(std::string_view worldEditorId);
+std::string manifestPath(std::string_view worldEditorId);
+// meshes\terrain\<world>\trees\<World>.lst: the engine's tree-LOD type list (.btt tree LOD).
+// Tree LOD lives in the object chunks, so buildWorldLod writes an empty list (count 0)
+// to switch the vanilla tree LOD off.
+std::string treeListPath(std::string_view worldEditorId);
+
+WorldLodStats buildWorldLod(const WorldLodInputs& in, const WorldLodConfig& cfg, const std::function<void(const std::string&)>& log = {});
+
+// --- Whole-build check, before anything is parsed. Per-chunk hashes need the world model
+// (seconds to build); this key is taken from file listings alone, so a start with nothing
+// changed costs about a second. The caller marks a build complete (markWorldLodCurrent) after
+// its last output; buildWorldLod clears the mark when it starts, so an interrupted build is
+// never taken as current.
+
+// What the caller's WorldLodInputs choose.
+struct WorldLodChoices {
+	const TreeBakeConfig* trees = nullptr;  // null: no tree billboards
+	bool clip = true;                       // terrain given (triangles under ground and water clipped)
+	const TexGenRules* texGen = nullptr;
+	bool standIns = true;
+	const PbrPatcher* pbr = nullptr;
+	const TerrainLodConfig* terrain = nullptr;  // null: no terrain LOD (TerrainLod)
+};
+// The plugins (name and stamp, load order; generated LOD plugins left out), every file below
+// meshes\, textures\, dyndolod\ and lodsettings\ except lodlite's own outputs, the config and the choices.
+// Split in two so a run over many worlds lists the files once: the shared part, then per world.
+uint64_t worldLodSharedKey(const vfs::AssetSource& assets, const std::vector<std::string>& plugins, const WorldLodConfig& cfg, const WorldLodChoices& choices);
+uint64_t worldLodInputsKey(uint64_t sharedKey, std::string_view worldEditorId);
+// The last complete build had this key and its outputs are in place: chunk files, atlas, PBR
+// and stitched texture copies.
+bool worldLodCurrent(const std::filesystem::path& out, std::string_view worldEditorId, uint64_t key, LargeRefMode largeRefs);
+void markWorldLodCurrent(const std::filesystem::path& out, std::string_view worldEditorId, uint64_t key);
+std::string inputsPath(std::string_view worldEditorId);  // lodlite\<world>.inputs
+
+// Deletes every output of a world (chunks, tree list, atlas pages, ring and stand-in lists,
+// manifest) from the output folder: for a world that no longer gets its LOD from lodlite.
+// Returns the number of files deleted.
+size_t removeWorldLod(const std::filesystem::path& out, std::string_view worldEditorId);
+
+// Deletes the generated textures (PBR albedo copies, stitched TexGen textures) no chunk of any
+// world in the output points at any more, as the worlds' manifests list them. Run after the
+// worlds are built: a chunk not yet rewritten still points at its old textures. Nothing is
+// deleted while a manifest line does not list its textures (written before they were listed).
+struct UnusedLodTextures {
+	size_t pbr = 0, texGen = 0;
+};
+UnusedLodTextures removeUnusedLodTextures(const std::filesystem::path& out);
+
+}
