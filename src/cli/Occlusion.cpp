@@ -172,7 +172,7 @@ int occlusion(const Args& a)
 	std::optional<vfs::Mo2Instance> tileMo2;
 	std::optional<vfs::Mo2Assets> tileAssets;
 	if (!a.terrainLodSkip.empty())
-		tileAssets.emplace(tileMo2.emplace(lod::openInputs(a.instance, a.profile, a.terrainLodSkip)), pluginNames(in.files));
+		tileAssets.emplace(tileMo2.emplace(lod::openInputs(a.instance, a.profile, a.terrainLodSkip, nullptr, a.mo2)), pluginNames(in.files));
 	const vfs::AssetSource& tileSource = tileAssets ? static_cast<const vfs::AssetSource&>(*tileAssets) : assets;
 	const auto wanted = worldList(a);
 	std::string report = "world\tx\ty\tvisible_blocks\tvisible_nodes\tparent_mismatch\tbits_past_tree\tmhdt_base\tours_blocks\tmissed_blocks\textra_blocks\n";

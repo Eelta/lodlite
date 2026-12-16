@@ -27,6 +27,7 @@ namespace fs = std::filesystem;
 struct Args {
 	std::string command;
 	fs::path instance;
+	vfs::Mo2Overrides mo2;
 	std::string profile, world = "Tamriel";
 	fs::path compare;
 	std::string target;  // nifdump: file path or Data-relative path

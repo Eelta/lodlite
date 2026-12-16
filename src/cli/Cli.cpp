@@ -43,6 +43,12 @@ Args parse(int argc, char** argv)
 			throw std::runtime_error(k + ": no value");
 		const std::string v = argv[i + 1];
 		if (k == "--instance") a.instance = u8path(v);
+		else if (k == "--game") a.mo2.gameDir = u8path(v);
+		else if (k == "--data") a.mo2.dataDir = u8path(v);
+		else if (k == "--mods") a.mo2.modsDir = u8path(v);
+		else if (k == "--overwrite") a.mo2.overwriteDir = u8path(v);
+		else if (k == "--profile-dir") a.mo2.profileDir = u8path(v);
+		else if (k == "--skyrim-ini") a.mo2.skyrimIni = u8path(v);
 		else if (k == "--profile") a.profile = v;
 		else if (k == "--world") a.world = v;
 		else if (k == "--compare") a.compare = u8path(v);
@@ -107,7 +113,7 @@ Args parse(int argc, char** argv)
 vfs::Mo2Instance openInputs(const Args& a, const fs::path& alsoSkip)
 {
 	std::vector<fs::path> leftOut;
-	auto mo2 = lod::openInputs(a.instance, a.profile, alsoSkip, &leftOut);
+	auto mo2 = lod::openInputs(a.instance, a.profile, alsoSkip, &leftOut, a.mo2);
 	for (auto& dir : leftOut)
 		std::println("inputs: left out {}", dir.string());
 	return mo2;
@@ -191,7 +197,7 @@ std::optional<std::vector<uint8_t>> readAny(const Args& a)
 		return readFile(direct);
 	if (a.instance.empty())
 		return std::nullopt;
-	auto mo2 = vfs::Mo2Instance::open(a.instance, a.profile);
+	auto mo2 = vfs::Mo2Instance::open(a.instance, a.profile, {}, a.mo2);
 	return vfs::Mo2Assets(mo2, pluginNames(mo2.plugins())).read(a.target);
 }
 

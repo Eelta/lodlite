@@ -47,7 +47,7 @@ bool isLodOutput(const fs::path& dir)
 		(fs::is_regular_file(dir / kMarker, ec) || fs::is_regular_file(dir / lodWorldsPath(), ec));
 }
 
-vfs::Mo2Instance openInputs(const fs::path& instance, const std::string& profile, const fs::path& alsoSkip, std::vector<fs::path>* leftOut)
+vfs::Mo2Instance openInputs(const fs::path& instance, const std::string& profile, const fs::path& alsoSkip, std::vector<fs::path>* leftOut, const vfs::Mo2Overrides& overrides)
 {
 	// alsoSkip's folder name, case and a trailing separator aside: a cheap test before fs::equivalent
 	std::wstring skipName;
@@ -62,7 +62,7 @@ vfs::Mo2Instance openInputs(const fs::path& instance, const std::string& profile
 		if (skip && leftOut)
 			leftOut->push_back(dir);
 		return skip;
-	});
+	}, overrides);
 }
 
 esp::LoadOrder loadInputOrder(const std::vector<std::pair<std::string, std::filesystem::path>>& files, std::vector<std::string>* problems)

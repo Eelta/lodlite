@@ -22,7 +22,7 @@ bool isLodOutput(const std::filesystem::path& dir);
 // output a check compares against, pbrcheck's PGLite Output). A folder is left out whole, so a
 // marked overwrite hides every other file in it too: leftOut lists the folders, for the log.
 vfs::Mo2Instance openInputs(const std::filesystem::path& instance, const std::string& profile, const std::filesystem::path& alsoSkip = {},
-	std::vector<std::filesystem::path>* leftOut = nullptr);
+	std::vector<std::filesystem::path>* leftOut = nullptr, const vfs::Mo2Overrides& overrides = {});
 
 // The load order a build reads: generated LOD plugins (DynDOLOD, Occlusion, lodlite) header-only,
 // so their records never feed the LOD (also the lodlite.esp an older build wrote, until it is deleted).

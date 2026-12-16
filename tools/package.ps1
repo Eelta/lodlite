@@ -7,19 +7,26 @@ param(
 $ErrorActionPreference = 'Stop'
 $root = Split-Path $PSScriptRoot -Parent
 
-# Read runtime version from runtime/CMakeLists.txt
+# Read runtime version from runtime/CMakeLists.txt and MO2 plugin version from mo2/lodlite/__init__.py
 $cmake = Get-Content (Join-Path $root 'runtime\CMakeLists.txt') -Raw
 if ($cmake -notmatch 'project\(lodlite VERSION ([0-9]+\.[0-9]+\.[0-9]+)') {
     Write-Error 'Could not parse version from runtime/CMakeLists.txt'
 }
-$ver = $Matches[1]
-$label = if ($Tag) { "$ver-$Tag" } else { $ver }
+$skseVer = $Matches[1]
+$pySrc = Get-Content (Join-Path $root 'mo2\lodlite\__init__.py') -Raw
+if ($pySrc -match 'VersionInfo\(\s*([0-9]+)\s*,\s*([0-9]+)\s*,\s*([0-9]+)') {
+    $mo2Ver = "$($Matches[1]).$($Matches[2]).$($Matches[3])"
+} else {
+    $mo2Ver = $skseVer
+}
+$skseLabel = if ($Tag) { "$skseVer-$Tag" } else { $skseVer }
+$mo2Label  = if ($Tag) { "$mo2Ver-$Tag" } else { $mo2Ver }
 
 if (-not $NoBuild) {
-    Write-Output "Building runtime ($ver)..."
+    Write-Output "Building runtime ($skseVer)..."
     & cmd /c "`"$root\runtime\build.cmd`" Release" | Select-String -Pattern ' error |warning C|FAILED:' | ForEach-Object { $_.Line }
     if ($LASTEXITCODE -ne 0) { Write-Error 'Runtime build failed' }
-    Write-Output "Building CLI..."
+    Write-Output "Building CLI ($mo2Ver)..."
     & cmd /c "`"$root\build.cmd`" Release" | Select-String -Pattern ' error |FAILED:' | ForEach-Object { $_.Line }
     if ($LASTEXITCODE -ne 0) { Write-Error 'CLI build failed' }
 }
@@ -36,29 +43,39 @@ foreach ($f in @($dll, $ini, $cli, $py, $readme, $license)) {
 }
 
 $releaseDir = Join-Path $root 'out\release'
-$stage = Join-Path $releaseDir "EasyLod-lodlite-$label"
-$zip = Join-Path $releaseDir "EasyLod-lodlite-$label.zip"
+$skseStage = Join-Path $releaseDir "EasyLod-lodlite-SKSE-$skseLabel"
+$mo2Stage  = Join-Path $releaseDir "EasyLod-lodlite-MO2-Plugin-$mo2Label"
+$skseZip   = Join-Path $releaseDir "EasyLod-lodlite-SKSE-$skseLabel.zip"
+$mo2Zip    = Join-Path $releaseDir "EasyLod-lodlite-MO2-Plugin-$mo2Label.zip"
 
-if (Test-Path $stage) { Remove-Item $stage -Recurse -Force }
-if (Test-Path $zip) { Remove-Item $zip -Force }
+foreach ($p in @($skseStage, $mo2Stage, $skseZip, $mo2Zip)) {
+    if (Test-Path $p) { Remove-Item $p -Recurse -Force }
+}
 
-$skseDst = Join-Path $stage '01 SKSE Plugin (Install in MO2)\SKSE\Plugins'
-$mo2Dst  = Join-Path $stage '02 MO2 Plugin (Copy to MO2 plugins folder)\lodlite'
-New-Item -ItemType Directory -Force $skseDst, $mo2Dst | Out-Null
-
+# 1) SKSE plugin archive (Mod Manager Download ready: SKSE\Plugins\ at archive root)
+$skseDst = Join-Path $skseStage 'SKSE\Plugins'
+New-Item -ItemType Directory -Force $skseDst | Out-Null
 Copy-Item $dll $skseDst
 Copy-Item $ini $skseDst
+Copy-Item $readme $skseStage
+Copy-Item $license $skseStage
+
+# 2) MO2 plugin archive (Manual Download: copy lodlite\ into <MO2 Instance>\plugins\)
+$mo2Dst = Join-Path $mo2Stage 'lodlite'
+New-Item -ItemType Directory -Force $mo2Dst | Out-Null
 Copy-Item $cli $mo2Dst
 Copy-Item $py  $mo2Dst
-Copy-Item $readme $stage
-Copy-Item $license $stage
+Copy-Item $readme $mo2Stage
+Copy-Item $license $mo2Stage
 
 # Safety check: make sure no personal drive paths leaked into staged text files or binaries
-$leaks = Select-String -Path (Get-ChildItem $stage -Recurse -Include '*.py','*.ini','*.md','*.txt') `
-    -Pattern 'C:\\Users\\|[D-Z]:\\[^"''\s]*\\mods\\' -CaseSensitive:$false
-if ($leaks) {
-    $leaks | ForEach-Object { Write-Warning "LEAK CHECK: $($_.Path):$($_.LineNumber): $($_.Line)" }
-    Write-Error 'Release staging failed path leak check!'
+foreach ($stage in @($skseStage, $mo2Stage)) {
+    $leaks = Select-String -Path (Get-ChildItem $stage -Recurse -Include '*.py','*.ini','*.md','*.txt') `
+        -Pattern 'C:\\Users\\|[D-Z]:\\[^"''\s]*\\mods\\' -CaseSensitive:$false
+    if ($leaks) {
+        $leaks | ForEach-Object { Write-Warning "LEAK CHECK: $($_.Path):$($_.LineNumber): $($_.Line)" }
+        Write-Error 'Release staging failed path leak check!'
+    }
 }
 foreach ($bin in @((Join-Path $skseDst 'lodlite.dll'), (Join-Path $mo2Dst 'lodlite_cli.exe'))) {
     $ascii = [System.Text.Encoding]::ASCII.GetString([System.IO.File]::ReadAllBytes($bin))
@@ -69,10 +86,13 @@ foreach ($bin in @((Join-Path $skseDst 'lodlite.dll'), (Join-Path $mo2Dst 'lodli
     }
 }
 
-Compress-Archive -Path "$stage\*" -DestinationPath $zip -CompressionLevel Optimal
-Remove-Item $stage -Recurse -Force
+Compress-Archive -Path "$skseStage\*" -DestinationPath $skseZip -CompressionLevel Optimal
+Compress-Archive -Path "$mo2Stage\*"  -DestinationPath $mo2Zip  -CompressionLevel Optimal
+Remove-Item $skseStage, $mo2Stage -Recurse -Force
 
-$sizeMB = [math]::Round((Get-Item $zip).Length / 1MB, 2)
-$sha = (Get-FileHash $zip -Algorithm SHA256).Hash
-Write-Output "PACKAGED: $zip ($sizeMB MB)"
-Write-Output "SHA256:   $sha"
+foreach ($zip in @($skseZip, $mo2Zip)) {
+    $sizeMB = [math]::Round((Get-Item $zip).Length / 1MB, 2)
+    $sha = (Get-FileHash $zip -Algorithm SHA256).Hash
+    Write-Output "PACKAGED: $zip ($sizeMB MB)"
+    Write-Output "SHA256:   $sha"
+}

@@ -9,6 +9,7 @@ about 1-2 seconds, and a changed load order rebuilds only the chunks whose input
 load order itself (plugins, loose files, archives), with or without PGLite or any other patcher.
 Also registers a Tools menu entry ("lodlite: Update LOD") for manual incremental or forced rebuilds.
 """
+import subprocess
 import time
 from pathlib import Path
 from typing import List
@@ -74,7 +75,7 @@ class Lodlite(mobase.IPluginTool):
         return "Updates lodlite's distant LOD from the load order before the game starts (and from the Tools menu)."
 
     def version(self) -> mobase.VersionInfo:
-        return mobase.VersionInfo(0, 4, 2, mobase.ReleaseType.ALPHA)
+        return mobase.VersionInfo(0, 4, 3, mobase.ReleaseType.ALPHA)
 
     def displayName(self) -> str:
         return "lodlite: Update LOD"
@@ -210,6 +211,31 @@ class Lodlite(mobase.IPluginTool):
         out_dir = Path(self._org.modsPath()) / mod
         args = ["world", "--instance", self._org.basePath(), "--profile", self._org.profileName(),
                 "--out", str(out_dir), "--world", "all"]
+        mods_path = self._org.modsPath()
+        if mods_path:
+            args += ["--mods", mods_path]
+        overwrite_path = self._org.overwritePath()
+        if overwrite_path:
+            args += ["--overwrite", overwrite_path]
+        profile_path = self._org.profilePath()
+        if profile_path:
+            args += ["--profile-dir", profile_path]
+        game = self._org.managedGame()
+        if game is not None:
+            game_dir = game.gameDirectory().absolutePath()
+            if game_dir:
+                args += ["--game", game_dir]
+            data_dir = game.dataDirectory().absolutePath()
+            if data_dir:
+                args += ["--data", data_dir]
+        try:
+            prof = self._org.profile()
+            if prof is not None and hasattr(prof, "absoluteIniFilePath"):
+                skyrim_ini = prof.absoluteIniFilePath("Skyrim.ini")
+                if skyrim_ini:
+                    args += ["--skyrim-ini", skyrim_ini]
+        except Exception:
+            pass
         if force:
             args += ["--force", "1"]
         return self._build(cli, args, out_dir, Path(self._org.basePath()) / "logs" / "lodlite.log", for_launch)
@@ -265,7 +291,7 @@ class Lodlite(mobase.IPluginTool):
         try:
             log.parent.mkdir(parents=True, exist_ok=True)
             with open(log, "w", encoding="utf-8") as f:
-                f.write(f"lodlite {time.strftime('%Y-%m-%d %H:%M:%S')}: {cli} {' '.join(args)}\n")
+                f.write(f"lodlite {time.strftime('%Y-%m-%d %H:%M:%S')}: {subprocess.list2cmdline([str(cli), *args])}\n")
                 f.writelines(line + "\n" for line in lines)
                 f.write(f"{'skipped by the user' if skipped else f'exit {code}'} after {elapsed:.1f} s\n")
         except OSError:

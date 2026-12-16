@@ -29,12 +29,12 @@ lodlite automatically builds object, tree, and terrain LOD directly from your ac
 
 ## Installation
 
-The release archive has two folders:
+There are two files to install:
 
-1. **`01 SKSE Plugin (Install in MO2)`**
-   - Install as a normal MO2 mod (or copy `SKSE\Plugins\lodlite.dll` and `lodlite.ini` into a new MO2 mod named `lodlite`) and enable it.
-2. **`02 MO2 Plugin (Copy to MO2 plugins folder)`**
-   - Copy the `lodlite` folder (`__init__.py` and `lodlite_cli.exe`) into `<Your MO2 Instance>\plugins\lodlite\`.
+1. **SKSE Plugin (`EasyLod-lodlite-SKSE-<version>.zip`)**
+   - Install with **Mod Manager Download** in MO2 like any regular SKSE mod (provides `SKSE\Plugins\lodlite.dll` and `lodlite.ini`) and enable it.
+2. **MO2 Plugin (`EasyLod-lodlite-MO2-Plugin-<version>.zip`)**
+   - **Manual Download**: extract the `lodlite` folder (`__init__.py` and `lodlite_cli.exe`) into `<Your MO2 Instance>\plugins\lodlite\`.
    - Restart Mod Organizer 2 so it loads the plugin.
 3. **Disable old generated LOD outputs** (so they don't conflict with `lodlite - Output`):
    - Disable `DynDOLOD Output` (and `DynDOLOD.esm` / `DynDOLOD.esp` / `Occlusion.esp` if starting a new save or after cleaning).
@@ -67,7 +67,7 @@ Windows, Visual Studio 2022 (MSVC), CMake, Ninja, and vcpkg (manifest mode):
 
 - CLI: `build.cmd Release` → `build\Release\lodlite_cli.exe`
 - SKSE runtime: clone [CommonLibSSE-NG](https://github.com/CharmedBaryon/CommonLibSSE-NG) into `runtime\extern\CommonLibSSE-NG` (or set `COMMONLIB_SSE_PATH`), then run `runtime\build.cmd Release` → `runtime\build\Release\lodlite.dll`
-- Release archive: `tools\package.ps1` → `out\release\EasyLod-lodlite-<version>-alpha.zip`
+- Release archives: `tools\package.ps1` → `out\release\EasyLod-lodlite-SKSE-<version>-alpha.zip` & `EasyLod-lodlite-MO2-Plugin-<version>-alpha.zip`
 
 ## Credits
 

@@ -12,11 +12,23 @@
 
 namespace lodlite::vfs {
 
+// Explicit paths supplied by MO2 (or CLI flags) for global/non-portable instances, custom
+// directories, and non-profile-local Skyrim.ini. Any non-empty field overrides ModOrganizer.ini.
+struct Mo2Overrides {
+	std::filesystem::path gameDir;
+	std::filesystem::path dataDir;
+	std::filesystem::path modsDir;
+	std::filesystem::path overwriteDir;
+	std::filesystem::path profileDir;
+	std::filesystem::path skyrimIni;
+};
+
 class Mo2Instance {
 public:
 	// profile: empty uses the instance's selected profile. skipMod: true for enabled mod folders left
 	// out of the search order (a generator's own outputs, which must never be its inputs).
-	static Mo2Instance open(const std::filesystem::path& instanceDir, std::string profile = {}, const std::function<bool(const std::filesystem::path&)>& skipMod = {});
+	static Mo2Instance open(const std::filesystem::path& instanceDir, std::string profile = {},
+		const std::function<bool(const std::filesystem::path&)>& skipMod = {}, const Mo2Overrides& overrides = {});
 
 	const std::string& profile() const { return profile_; }
 	const std::filesystem::path& dataDir() const { return dataDir_; }
@@ -42,7 +54,7 @@ public:
 
 private:
 	std::string profile_;
-	std::filesystem::path gameDir_, dataDir_, profileDir_;
+	std::filesystem::path gameDir_, dataDir_, profileDir_, skyrimIni_;
 	std::vector<std::filesystem::path> searchOrder_;  // overwrite, mods high->low, Data
 	std::vector<std::filesystem::path> executables_;
 	// Lower-case top-level file name -> first search folder holding it. Looking each plugin and

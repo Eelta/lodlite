@@ -16,7 +16,7 @@ int nifdump(const Args& a)
 		std::print("{}", nif::dump(readFile(direct), a.size ? a.size : 200));
 		return 0;
 	}
-	auto mo2 = vfs::Mo2Instance::open(a.instance, a.profile);
+	auto mo2 = vfs::Mo2Instance::open(a.instance, a.profile, {}, a.mo2);
 	const auto names = pluginNames(mo2.plugins());
 	vfs::Mo2Assets assets(mo2, names);
 	auto bytes = assets.read(a.target);

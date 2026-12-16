@@ -30,9 +30,11 @@ namespace {
 		return lines;
 	}
 
-	// ModOrganizer.ini value: strips @ByteArray(...) and the doubled backslashes.
+	// ModOrganizer.ini value: strips surrounding whitespace, @ByteArray(...) and doubled backslashes.
 	std::string iniValue(std::string v)
 	{
+		while (!v.empty() && (v.front() == ' ' || v.front() == '\t')) v.erase(0, 1);
+		while (!v.empty() && (v.back() == ' ' || v.back() == '\t')) v.pop_back();
 		if (v.starts_with("@ByteArray(") && v.ends_with(")"))
 			v = v.substr(11, v.size() - 12);
 		std::string out;
@@ -44,12 +46,19 @@ namespace {
 		return out;
 	}
 
+	std::string trimKey(std::string s)
+	{
+		while (!s.empty() && (s.front() == ' ' || s.front() == '\t')) s.erase(0, 1);
+		while (!s.empty() && (s.back() == ' ' || s.back() == '\t')) s.pop_back();
+		return s;
+	}
+
 	// Plugins the game loads without a plugins.txt entry.
 	constexpr const char* kImplicit[] = {"Skyrim.esm", "Update.esm", "Dawnguard.esm", "HearthFires.esm", "Dragonborn.esm"};
 
 }
 
-Mo2Instance Mo2Instance::open(const fs::path& instanceDir, std::string profile, const std::function<bool(const fs::path&)>& skipMod)
+Mo2Instance Mo2Instance::open(const fs::path& instanceDir, std::string profile, const std::function<bool(const fs::path&)>& skipMod, const Mo2Overrides& overrides)
 {
 	Mo2Instance m;
 	fs::path modsDir = instanceDir / "mods", overwriteDir = instanceDir / "overwrite", profilesDir = instanceDir / "profiles";
@@ -59,31 +68,54 @@ Mo2Instance Mo2Instance::open(const fs::path& instanceDir, std::string profile, 
 			v.replace(p, 10, base);
 		return u8path(v);
 	};
-	for (auto& line : readLines(instanceDir / "ModOrganizer.ini")) {
-		auto eq = line.find('=');
-		if (eq == std::string::npos)
-			continue;
-		const std::string key = line.substr(0, eq), value = iniValue(line.substr(eq + 1));
-		if (key == "gamePath")
-			m.gameDir_ = u8path(value);
-		else if (key == "selected_profile" && profile.empty())
-			profile = value;
-		else if (key == "mod_directory")
-			modsDir = expand(value);
-		else if (key == "overwrite_directory")
-			overwriteDir = expand(value);
-		else if (key == "profiles_directory")
-			profilesDir = expand(value);
-		else if (key.ends_with("\\binary") && !value.empty())
-			m.executables_.push_back(u8path(value));
+	std::error_code iniEc;
+	const fs::path mo2Ini = instanceDir / "ModOrganizer.ini";
+	const bool hasMo2Ini = !instanceDir.empty() && fs::is_regular_file(mo2Ini, iniEc);
+	if (hasMo2Ini) {
+		for (auto& line : readLines(mo2Ini)) {
+			auto eq = line.find('=');
+			if (eq == std::string::npos)
+				continue;
+			const std::string key = trimKey(line.substr(0, eq)), value = iniValue(line.substr(eq + 1));
+			if (key == "gamePath")
+				m.gameDir_ = u8path(value);
+			else if (key == "selected_profile" && profile.empty())
+				profile = value;
+			else if (key == "mod_directory")
+				modsDir = expand(value);
+			else if (key == "overwrite_directory")
+				overwriteDir = expand(value);
+			else if (key == "profiles_directory")
+				profilesDir = expand(value);
+			else if (key.ends_with("\\binary") && !value.empty())
+				m.executables_.push_back(u8path(value));
+		}
+	}
+	if (!overrides.gameDir.empty())
+		m.gameDir_ = overrides.gameDir;
+	if (!overrides.modsDir.empty())
+		modsDir = overrides.modsDir;
+	if (!overrides.overwriteDir.empty())
+		overwriteDir = overrides.overwriteDir;
+	if (m.gameDir_.empty() && overrides.dataDir.empty()) {
+		if (!hasMo2Ini)
+			throw std::runtime_error(std::format("ModOrganizer.ini not found in {} (and --game not provided)", instanceDir.string()));
+		throw std::runtime_error("no gamePath in ModOrganizer.ini (and --game not provided)");
 	}
 	if (m.gameDir_.empty())
-		throw std::runtime_error("no gamePath in ModOrganizer.ini");
+		m.gameDir_ = overrides.dataDir.parent_path();
+	m.dataDir_ = !overrides.dataDir.empty() ? overrides.dataDir : m.gameDir_ / "Data";
+	if (!overrides.profileDir.empty()) {
+		m.profileDir_ = overrides.profileDir;
+		if (profile.empty())
+			profile = fromU8(m.profileDir_.filename().u8string());
+	} else {
+		m.profileDir_ = profilesDir / u8path(profile);
+	}
 	m.profile_ = profile;
-	m.dataDir_ = m.gameDir_ / "Data";
-	m.profileDir_ = profilesDir / u8path(profile);
-	if (profile.empty() || !fs::is_directory(m.profileDir_))
-		throw std::runtime_error(std::format("MO2 profile '{}' not found in {}", profile, profilesDir.string()));
+	if (m.profileDir_.empty() || !fs::is_directory(m.profileDir_))
+		throw std::runtime_error(std::format("MO2 profile '{}' not found in {}", profile, m.profileDir_.parent_path().string()));
+	m.skyrimIni_ = !overrides.skyrimIni.empty() ? overrides.skyrimIni : m.profileDir_ / "Skyrim.ini";
 
 	const auto skip = [&](const fs::path& dir) { return skipMod && skipMod(dir); };
 	if (!skip(overwriteDir))
@@ -117,7 +149,7 @@ std::vector<std::string> Mo2Instance::iniArchives() const
 {
 	std::vector<std::string> out;
 	for (const char* key : {"sResourceArchiveList", "sResourceArchiveList2"}) {
-		for (auto& line : readLines(profileDir_ / "Skyrim.ini")) {
+		for (auto& line : readLines(skyrimIni_)) {
 			auto eq = line.find('=');
 			if (eq == std::string::npos)
 				continue;
@@ -151,7 +183,7 @@ std::string Mo2Instance::iniSetting(std::string_view section, std::string_view k
 		return s;
 	};
 	bool inSection = false;
-	for (auto& raw : readLines(profileDir_ / "Skyrim.ini")) {
+	for (auto& raw : readLines(skyrimIni_)) {
 		const std::string line = trim(raw);
 		if (line.starts_with('[')) {
 			inSection = line.size() >= 2 && iequals(trim(line.substr(1, line.find(']') - 1)), section);
