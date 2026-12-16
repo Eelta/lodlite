@@ -1,32 +1,26 @@
-# Package a clean Nexus-ready release zip for EasyLod - lodlite.
-# Usage: .\tools\package.ps1 [-NoBuild] [-Tag alpha]
+# Package clean Nexus-ready release zips for EasyLod - lodlite.
+# Usage: .\tools\package.ps1 [-NoBuild] [-Version 0.4.2b] [-Tag alpha]
 param(
     [switch]$NoBuild,
+    [string]$Version = '',
     [string]$Tag = 'alpha'
 )
 $ErrorActionPreference = 'Stop'
 $root = Split-Path $PSScriptRoot -Parent
 
-# Read runtime version from runtime/CMakeLists.txt and MO2 plugin version from mo2/lodlite/__init__.py
+# Read runtime version from runtime/CMakeLists.txt (unless overridden via -Version)
 $cmake = Get-Content (Join-Path $root 'runtime\CMakeLists.txt') -Raw
 if ($cmake -notmatch 'project\(lodlite VERSION ([0-9]+\.[0-9]+\.[0-9]+)') {
     Write-Error 'Could not parse version from runtime/CMakeLists.txt'
 }
-$skseVer = $Matches[1]
-$pySrc = Get-Content (Join-Path $root 'mo2\lodlite\__init__.py') -Raw
-if ($pySrc -match 'VersionInfo\(\s*([0-9]+)\s*,\s*([0-9]+)\s*,\s*([0-9]+)') {
-    $mo2Ver = "$($Matches[1]).$($Matches[2]).$($Matches[3])"
-} else {
-    $mo2Ver = $skseVer
-}
-$skseLabel = if ($Tag) { "$skseVer-$Tag" } else { $skseVer }
-$mo2Label  = if ($Tag) { "$mo2Ver-$Tag" } else { $mo2Ver }
+$ver = if ($Version) { $Version } else { $Matches[1] }
+$label = if ($Tag) { "$ver-$Tag" } else { $ver }
 
 if (-not $NoBuild) {
-    Write-Output "Building runtime ($skseVer)..."
+    Write-Output "Building runtime ($ver)..."
     & cmd /c "`"$root\runtime\build.cmd`" Release" | Select-String -Pattern ' error |warning C|FAILED:' | ForEach-Object { $_.Line }
     if ($LASTEXITCODE -ne 0) { Write-Error 'Runtime build failed' }
-    Write-Output "Building CLI ($mo2Ver)..."
+    Write-Output "Building CLI ($ver)..."
     & cmd /c "`"$root\build.cmd`" Release" | Select-String -Pattern ' error |FAILED:' | ForEach-Object { $_.Line }
     if ($LASTEXITCODE -ne 0) { Write-Error 'CLI build failed' }
 }
@@ -43,10 +37,10 @@ foreach ($f in @($dll, $ini, $cli, $py, $readme, $license)) {
 }
 
 $releaseDir = Join-Path $root 'out\release'
-$skseStage = Join-Path $releaseDir "EasyLod-lodlite-SKSE-$skseLabel"
-$mo2Stage  = Join-Path $releaseDir "EasyLod-lodlite-MO2-Plugin-$mo2Label"
-$skseZip   = Join-Path $releaseDir "EasyLod-lodlite-SKSE-$skseLabel.zip"
-$mo2Zip    = Join-Path $releaseDir "EasyLod-lodlite-MO2-Plugin-$mo2Label.zip"
+$skseStage = Join-Path $releaseDir "EasyLod-lodlite-SKSE-$label"
+$mo2Stage  = Join-Path $releaseDir "EasyLod-lodlite-MO2-Plugin-$label"
+$skseZip   = Join-Path $releaseDir "EasyLod-lodlite-SKSE-$label.zip"
+$mo2Zip    = Join-Path $releaseDir "EasyLod-lodlite-MO2-Plugin-$label.zip"
 
 foreach ($p in @($skseStage, $mo2Stage, $skseZip, $mo2Zip)) {
     if (Test-Path $p) { Remove-Item $p -Recurse -Force }
