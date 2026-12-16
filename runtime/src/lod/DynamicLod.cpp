@@ -265,11 +265,14 @@ namespace lodlite::lod
 				return wd;
 			}
 
-			// Creates/attaches our two branches under TES::objRoot:
+			// Creates/attaches our two branches under TES::objRoot ("ObjectLODRoot"):
 			//   "lodlite dynamic" ->
-			//     "lodlite dynamic static" (switchable/glow nodes; no controller traversal)
-			//     "lodlite dynamic anim"   (animated nodes; selective-update flags set so Skyrim's
-			//                               native Main::Update ticks their NiTimeControllers)
+			//     slot 3: "lodlite dynamic static" (switchable/glow/water nodes)
+			//     slot 5: "lodlite dynamic anim"   (animated nodes)
+			// Skyrim's exterior cull dispatcher (1.6.1170 sub_14064BC20) treats every child of
+			// ObjectLODRoot at index >= 2 as a cell multi-bound container and skips child slots
+			// 0, 1, and 4 (and special-cases slots 2 and 6). Placing our sub-roots at slots 3 and 5
+			// (Skyrim's own exterior static/dynamic cell slots) ensures every child is enqueued.
 			bool EnsureRoots()
 			{
 				auto* tes = RE::TES::GetSingleton();
@@ -277,7 +280,7 @@ namespace lodlite::lod
 				if (!objRoot)
 					return false;
 				if (!root_) {
-					root_.reset(RE::NiNode::Create(0));
+					root_.reset(RE::NiNode::Create(6));
 					root_->name = "lodlite dynamic";
 					root_->GetFlags().set(
 						RE::NiAVObject::Flag::kSelectiveUpdate,
@@ -286,7 +289,7 @@ namespace lodlite::lod
 
 					staticRoot_.reset(RE::NiNode::Create(0));
 					staticRoot_->name = "lodlite dynamic static";
-					root_->AttachChild(staticRoot_.get(), false);
+					root_->SetAt(3, staticRoot_.get());
 
 					animRoot_.reset(RE::NiNode::Create(0));
 					animRoot_->name = "lodlite dynamic anim";
@@ -294,7 +297,7 @@ namespace lodlite::lod
 						RE::NiAVObject::Flag::kSelectiveUpdate,
 						RE::NiAVObject::Flag::kSelectiveUpdateTransforms,
 						RE::NiAVObject::Flag::kSelectiveUpdateController);
-					root_->AttachChild(animRoot_.get(), false);
+					root_->SetAt(5, animRoot_.get());
 				}
 				if (root_->parent != objRoot) {
 					objRoot->AttachChild(root_.get(), false);
@@ -343,17 +346,15 @@ namespace lodlite::lod
 				const bool want = ShouldDrawNow(e, lastNight_);
 				a_res.node->SetAppCulled(!want);
 				if (anim) {
-					sequencesActivated_ += StartCloneAnimations(a_res.node.get());
-					bool sel = false, selXform = false, rigid = false;
-					a_res.node->SetSelectiveUpdateFlags(sel, selXform, rigid);
-					a_res.node->GetFlags().set(
-						RE::NiAVObject::Flag::kSelectiveUpdate,
-						RE::NiAVObject::Flag::kSelectiveUpdateTransforms,
-						RE::NiAVObject::Flag::kSelectiveUpdateController);
+					const bool isWaterfall = lowerAscii(e.model).find("waterfall") != std::string::npos;
+					sequencesActivated_ += StartCloneAnimations(a_res.node.get(), isWaterfall);
 				}
 				parentRoot->AttachChild(a_res.node.get(), true);
 				RE::NiUpdateData update{};
-				update.time = anim ? animTime_ : 0.0f;
+				if (anim) {
+					update.time = animTime_;
+					update.flags.set(RE::NiUpdateData::Flag::kDirty);
+				}
 				a_res.node->Update(update);
 				it->second.node = std::move(a_res.node);
 				it->second.animated = anim;
@@ -398,9 +399,10 @@ namespace lodlite::lod
 				animTime_ += dt;
 				RE::NiUpdateData upd{};
 				upd.time = animTime_;
+				upd.flags.set(RE::NiUpdateData::Flag::kDirty);
 				for (auto& [id, act] : active_) {
 					if (act.animated && act.node && !act.node->GetAppCulled())
-						act.node->Update(upd);
+						act.node->UpdateDownwardPass(upd, 0);
 				}
 			}
 

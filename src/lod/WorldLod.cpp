@@ -51,13 +51,14 @@ namespace {
 	// The whole-build check's own version: bumped for a code change the inputs key cannot see but
 	// whose chunk hashes already single out the chunks it changes, so the next run does the chunk
 	// check once and rebuilds only those (kBuildVersion would rebuild every chunk).
+	// 7: standalone waterfall/water-feature dynamic LOD fallback (BSWaterShaderProperty/BSEffectShaderProperty) + 20-cell tall waterfall reach;
 	// 6: standalone noalpha rule synthesis + unloadable DDS format guard (BC6H/corrupt);
 	// 5: TexGen noalpha whole-texture (x-syntax) rules parsed;
 	// 4: refraction shapes excluded from static LOD + AutoLod area-weighted budgets & sloppy fallback;
 	// 3: dynamic LOD clutter filter tightened (sky clouds, fog, river rapids, lanterns, grain mills);
 	// 2: chunk hash covers the auto-LOD settings of generated models (outputs built while it did not
 	// kept chunks whose generated models changed); 1: alternate textures (MODS) on LOD shapes.
-	constexpr uint64_t kInputsVersion = 6;
+	constexpr uint64_t kInputsVersion = 7;
 	// Bump when the same inputs would produce different chunk files (builder or writer
 	// changes): every chunk is then rebuilt once.
 	constexpr uint64_t kBuildVersion = 31;  // 31: dynamic/animated/quest-switched refs promoted to lodlite\<world>.dynamic and excluded from static chunks; 30: shapes with no normal map get textures\lodlite\flat_n.dds; 29: chunk hash covers the terrain each clipped ref reaches (was the chunk + 3 cells); 28: atlas keys planned after clipping (no slot for a part clipped away); 27: objsnowHD of 26 reverted; 25: ground-blend skirts left out (groundBlendShape); 24: objects with no LOD model get one simplified from the full model (AutoLod); 23: models drawn as the game does (skinned shapes posed, active NiSwitchNode child only); 22: -LargeRef shapes hold the mid ring (MidRing: RNAM of every plugin); 21: large refs overridden by a non-master plugin are not large; 20: object LOD atlas; 19: refs ordered and hashed by FormKey, dress inputs hashed; 18: large-ref extra data named DOLRED; 17: TexGen-rule LOD textures stitched by lodlite; 16: snow / ash cover shapes; 15: small rock clutter left out; 13: ground clip depth 16 (was 128); 12: and under the water; 11: triangles under the terrain clipped; 10: LOD-only textures follow the PBR patcher (9: stand-in models get a BSFadeNode root)

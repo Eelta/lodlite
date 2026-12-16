@@ -237,6 +237,9 @@ namespace lodlite::lod
 			}
 
 			// The node our copies hang under, below the object root (where loaded cells attach).
+			// Placed at child slot 3 (Skyrim's exterior cell static slot) because the exterior cull
+			// dispatcher (1.6.1170 sub_14064BC20) skips slots 0, 1, and 4 (and special-cases 2 and 6)
+			// of every ObjectLODRoot child at index >= 2.
 			RE::NiNode* Root()
 			{
 				auto* tes = RE::TES::GetSingleton();
@@ -244,8 +247,11 @@ namespace lodlite::lod
 				if (!objRoot)
 					return nullptr;
 				if (!root_) {
-					root_.reset(RE::NiNode::Create(0));
+					root_.reset(RE::NiNode::Create(4));
 					root_->name = "lodlite mid ring";
+					modelsRoot_.reset(RE::NiNode::Create(0));
+					modelsRoot_->name = "lodlite mid ring static";
+					root_->SetAt(3, modelsRoot_.get());
 				}
 				if (root_->parent != objRoot) {
 					objRoot->AttachChild(root_.get(), false);
@@ -253,7 +259,7 @@ namespace lodlite::lod
 					root_->Update(update);
 					logger::info("ring: root attached under the object root");
 				}
-				return root_.get();
+				return modelsRoot_.get();
 			}
 
 			// Runs on the main thread inside FramePoint (budgeted by CloneLoader).
@@ -358,7 +364,7 @@ namespace lodlite::lod
 			std::unordered_map<RE::TESWorldSpace*, WorldList> lists_;
 			std::unordered_map<std::uint64_t, Cell> cells_;  // cells of the grid this ring took
 			std::uint32_t generation_ = 0;
-			RE::NiPointer<RE::NiNode> root_;  // main thread only
+			RE::NiPointer<RE::NiNode> root_, modelsRoot_;  // main thread only
 			Clock::time_point lastCull_{};    // main thread only
 			struct Stats
 			{

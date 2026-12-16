@@ -16,10 +16,11 @@ namespace lodlite::lod {
 namespace fs = std::filesystem;
 
 namespace {
-	constexpr float kDistNear = 24576.0f;  // 6 cells (campfires, lanterns, small banners/rapids)
-	constexpr float kDistMid = 40960.0f;   // 10 cells (waterwheels, medium switchables, waterfalls)
-	constexpr float kDistGlow = 49152.0f;  // 12 cells (window glow overlays)
-	constexpr float kDistFar = 65536.0f;   // 16 cells (windmills, rotors, ships, major quest landmarks)
+	constexpr float kDistNear = 24576.0f;     // 6 cells (campfires, lanterns, small banners/rapids)
+	constexpr float kDistMid = 40960.0f;      // 10 cells (waterwheels, medium switchables, small waterfalls)
+	constexpr float kDistGlow = 49152.0f;     // 12 cells (window glow overlays)
+	constexpr float kDistFar = 65536.0f;      // 16 cells (windmills, rotors, ships, waterfalls, major quest landmarks)
+	constexpr float kDistVeryFar = 81920.0f;  // 20 cells (tall waterfalls visible across basins/valleys)
 
 	std::string stripMeshesPrefix(std::string_view path)
 	{
@@ -89,13 +90,21 @@ namespace {
 			p.find("civilwarrubble") != std::string::npos || p.find("roadchunks") != std::string::npos;
 	}
 
+	bool isWaterfallOrStream(std::string_view model)
+	{
+		const std::string p = lower(stripMeshesPrefix(model));
+		return containsAny(p, {
+			"waterfall", "cascade", "tundrastream", "water1024", "mineralpool", "falls"
+		});
+	}
+
 	bool isKeyAnimatedLandmark(std::string_view model)
 	{
 		const std::string p = lower(stripMeshesPrefix(model));
 		return containsAny(p, {
 			"windmillfan", "swindmill", "rbfarmhousewindmill", "waterwheel", "rotor", "waterfall",
-			"lighthouse", "ship", "longboat", "banner", "flag", "campfire", "brazier", "bonfire",
-			"pyre", "beacon", "drawbridge", "portcullis"
+			"cascade", "lighthouse", "ship", "longboat", "banner", "flag", "campfire", "brazier",
+			"bonfire", "pyre", "beacon", "drawbridge", "portcullis"
 		});
 	}
 
@@ -106,12 +115,15 @@ namespace {
 		const std::string p = lower(stripMeshesPrefix(model));
 		return containsAny(p, {
 			"windmillfan", "swindmill", "rbfarmhousewindmill", "rotor", "waterwheel",
-			"lighthouse", "ship", "longboat", "waterfall", "bonfire", "beacon"
+			"lighthouse", "ship", "longboat", "waterfall", "cascade", "bonfire", "beacon"
 		});
 	}
 
 	float distanceFor(std::string_view model, float size, bool switchable)
 	{
+		const std::string p = lower(stripMeshesPrefix(model));
+		if (size >= 900.0f && containsAny(p, {"waterfall", "cascade"}))
+			return kDistVeryFar;
 		if (isFarLandmark(model, size))
 			return kDistFar;
 		if (size >= 450.0f || (switchable && size >= 300.0f))
@@ -402,17 +414,19 @@ DynamicSelection collectDynamicRefs(const world::WorldModel& model, const world:
 				continue;
 		}
 		const auto fullInfo = dynamicModels.inspect(base.model, assets);
-		if (!fullInfo.readable || !fullInfo.animated)
+		const bool waterFeature = (fullInfo.hasWater || fullInfo.hasEffect) && isWaterfallOrStream(base.model);
+		if (!fullInfo.readable || (!fullInfo.animated && !waterFeature))
 			continue;
 		const float size = fullInfo.diagonal * r.scale;
-		const float minAnimSize = isKeyAnimatedLandmark(base.model) ? 128.0f : 450.0f;
+		const float minAnimSize = (isKeyAnimatedLandmark(base.model) || waterFeature) ? 128.0f : 450.0f;
 		if (size < minAnimSize)
 			continue;
 
 		DynamicEntry e;
 		e.refId = cr.id;
 		e.baseId = r.base;
-		e.flags = (isChildWorld ? DynamicFlag::ChildWorld : 0u) | DynamicFlag::Animated | DynamicFlag::UseBaseSwaps;
+		e.flags = (isChildWorld ? DynamicFlag::ChildWorld : 0u) |
+			(fullInfo.animated ? DynamicFlag::Animated : 0u) | DynamicFlag::UseBaseSwaps;
 		e.model = stripMeshesPrefix(base.model);
 		e.maxDist = distanceFor(base.model, size, false);
 		e.ref = &r;

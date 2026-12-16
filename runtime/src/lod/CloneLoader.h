@@ -27,10 +27,13 @@ namespace lodlite::lod
 	// without mutating BSModelDB's shared prototype materials. Returns the number of swapped shapes.
 	std::size_t ApplyTextureSwaps(RE::NiAVObject& a_copy, const RE::TESBoundObject* a_base);
 
-	// Starts NiTimeControllers and activates default idle/loop NiControllerManager sequences
-	// (e.g. windmill fans whose AnimIdle sequence is normally triggered by a Havok behavior graph).
+	// Starts NiTimeControllers, preserves selective-update & property-controller flags required
+	// by NiMultiTargetTransformController and BSGeometry::UpdatePropertiesControllers, and
+	// activates default idle/loop NiControllerManager sequences (e.g. windmill fans whose AnimIdle
+	// sequence is normally triggered by a Havok behavior graph). When a_stripParticles is true,
+	// stops and culls NiParticleSystem emitters (distant waterfall splash clouds).
 	// Must run on the main thread. Returns the number of NiControllerManager sequences activated.
-	std::size_t StartCloneAnimations(RE::NiAVObject* a_root);
+	std::size_t StartCloneAnimations(RE::NiAVObject* a_root, bool a_stripParticles = false);
 
 	struct CloneRequest
 	{

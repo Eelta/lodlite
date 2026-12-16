@@ -302,7 +302,7 @@ namespace lodlite::lod
 		return swapped;
 	}
 
-	std::size_t StartCloneAnimations(RE::NiAVObject* a_root)
+	std::size_t StartCloneAnimations(RE::NiAVObject* a_root, bool a_stripParticles)
 	{
 		if (!a_root)
 			return 0;
@@ -323,8 +323,40 @@ namespace lodlite::lod
 			return a_total == 1 ? 1 : -1;
 		};
 
+		auto isWaterfallCloudParticle = [](const RE::NiAVObject* a_obj) -> bool {
+			const char* n = a_obj->name.c_str();
+			return n && _strnicmp(n, "PCloud", 6) == 0;
+		};
+
+		// Bit 18 (0x40000): BSGeometry::UpdatePropertiesControllers (1.6.1170 sub_140D37D50)
+		// gates shaderProperty/alphaProperty controller updates on this flag.
+		constexpr auto kHasPropertyControllers = static_cast<RE::NiAVObject::Flag>(1u << 18);
+
 		std::size_t activated = 0;
 		RE::BSVisit::TraverseScenegraphObjects(a_root, [&](RE::NiAVObject* a_obj) {
+			if (netimmerse_cast<RE::NiParticleSystem*>(a_obj) && (a_stripParticles || isWaterfallCloudParticle(a_obj))) {
+				for (auto* c = a_obj->GetControllers(); c; c = c->GetNext())
+					c->Stop();
+				a_obj->SetAppCulled(true);
+				return RE::BSVisit::BSVisitControl::kContinue;
+			}
+
+			// NiMultiTargetTransformController::Update (1.6.1170 sub_140D98C60) requires bit 1
+			// (kSelectiveUpdate) on every target node before writing animated transforms.
+			a_obj->GetFlags().set(
+				RE::NiAVObject::Flag::kSelectiveUpdate,
+				RE::NiAVObject::Flag::kSelectiveUpdateTransforms,
+				RE::NiAVObject::Flag::kSelectiveUpdateController);
+
+			if (auto* geo = a_obj->AsGeometry()) {
+				const auto& rd = geo->GetGeometryRuntimeData();
+				const bool hasPropCtlr =
+					(rd.shaderProperty && rd.shaderProperty->GetControllers()) ||
+					(rd.alphaProperty && rd.alphaProperty->GetControllers());
+				if (hasPropCtlr)
+					geo->GetFlags().set(kHasPropertyControllers);
+			}
+
 			for (auto* c = a_obj->GetControllers(); c; c = c->GetNext()) {
 				auto* mgr = c->AsNiControllerManager();
 				if (!mgr)
