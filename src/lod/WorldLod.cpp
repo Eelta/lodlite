@@ -51,6 +51,7 @@ namespace {
 	// The whole-build check's own version: bumped for a code change the inputs key cannot see but
 	// whose chunk hashes already single out the chunks it changes, so the next run does the chunk
 	// check once and rebuilds only those (kBuildVersion would rebuild every chunk).
+	// 8: exclude non-embedded child worldspaces (require UseLand|UseLod and >0 twins), NotWL hybrid tree missing-diffuse fallback, single-pass MATO snow fix, parent full-model stand-in dedup;
 	// 7: standalone waterfall/water-feature dynamic LOD fallback (BSWaterShaderProperty/BSEffectShaderProperty) + 20-cell tall waterfall reach;
 	// 6: standalone noalpha rule synthesis + unloadable DDS format guard (BC6H/corrupt);
 	// 5: TexGen noalpha whole-texture (x-syntax) rules parsed;
@@ -58,7 +59,7 @@ namespace {
 	// 3: dynamic LOD clutter filter tightened (sky clouds, fog, river rapids, lanterns, grain mills);
 	// 2: chunk hash covers the auto-LOD settings of generated models (outputs built while it did not
 	// kept chunks whose generated models changed); 1: alternate textures (MODS) on LOD shapes.
-	constexpr uint64_t kInputsVersion = 7;
+	constexpr uint64_t kInputsVersion = 8;
 	// Bump when the same inputs would produce different chunk files (builder or writer
 	// changes): every chunk is then rebuilt once.
 	constexpr uint64_t kBuildVersion = 31;  // 31: dynamic/animated/quest-switched refs promoted to lodlite\<world>.dynamic and excluded from static chunks; 30: shapes with no normal map get textures\lodlite\flat_n.dds; 29: chunk hash covers the terrain each clipped ref reaches (was the chunk + 3 cells); 28: atlas keys planned after clipping (no slot for a part clipped away); 27: objsnowHD of 26 reverted; 25: ground-blend skirts left out (groundBlendShape); 24: objects with no LOD model get one simplified from the full model (AutoLod); 23: models drawn as the game does (skinned shapes posed, active NiSwitchNode child only); 22: -LargeRef shapes hold the mid ring (MidRing: RNAM of every plugin); 21: large refs overridden by a non-master plugin are not large; 20: object LOD atlas; 19: refs ordered and hashed by FormKey, dress inputs hashed; 18: large-ref extra data named DOLRED; 17: TexGen-rule LOD textures stitched by lodlite; 16: snow / ash cover shapes; 15: small rock clutter left out; 13: ground clip depth 16 (was 128); 12: and under the water; 11: triangles under the terrain clipped; 10: LOD-only textures follow the PBR patcher (9: stand-in models get a BSFadeNode root)
@@ -215,7 +216,7 @@ namespace {
 		std::optional<std::set<std::string>> used{std::in_place};
 		std::error_code ec;
 		for (auto& f : fs::directory_iterator(pathBelow(out, "lodlite"), ec))
-			if (lower(f.path().filename().string()).ends_with(kManifestSuffix))
+			if (lower(pathU8(f.path().filename())).ends_with(kManifestSuffix))
 				for (auto& [k, e] : loadManifest(f.path()).chunks)
 					addTextures(used, e);
 		return used;
@@ -228,26 +229,66 @@ std::string manifestPath(std::string_view world) { return std::format("lodlite\\
 
 std::string inputsPath(std::string_view world) { return std::format("lodlite\\{}.inputs", vfs::normalizePath(world)); }
 
+WorldLodKeyParts worldLodSharedKeyParts(const vfs::AssetSource& assets, const std::vector<std::string>& plugins, const WorldLodConfig& cfg, const WorldLodChoices& choices)
+{
+	WorldLodKeyParts parts;
+	parts.version = Fnv{}.add(kBuildVersion).add(kInputsVersion).h;
+	{
+		Fnv h;
+		for (const auto& p : plugins)
+			if (!world::isGeneratedLodPlugin(p))
+				h.str(vfs::normalizePath(p)).add(assets.stamp(p));
+		parts.plugins = h.h;
+	}
+	// Exclude our own outputs and non-world-LOD subtrees (actors, armor, weapons, clothes, hair,
+	// interface, magic, camera, animobjects) so runtime/character tools writing to overwrite
+	// (RaceMenu, BodySlide, Nemesis/Pandora, FaceGen, PhotoMode, MCM) do not trigger rebuilds.
+	parts.assets = assets.fingerprint(
+		{"meshes", "textures", "dyndolod", "lodsettings"},
+		{"meshes\\terrain", "meshes\\lodlite", "textures\\lodlite",
+			"meshes\\actors", "textures\\actors",
+			"meshes\\armor", "textures\\armor",
+			"meshes\\weapons", "textures\\weapons",
+			"meshes\\clothes", "textures\\clothes",
+			"meshes\\hair", "textures\\hair",
+			"meshes\\interface", "textures\\interface",
+			"meshes\\magic", "textures\\magic",
+			"meshes\\camera", "meshes\\animobjects"});
+	parts.texGen = choices.texGen ? choices.texGen->fingerprint() : uint64_t{0};
+	parts.pbr = choices.pbr ? choices.pbr->key() : uint64_t{0};
+	parts.bos = bosSwapsKey(assets);
+	parts.terrain = choices.terrain ? terrainLodKey(*choices.terrain) : uint64_t{0};
+	{
+		Fnv h;
+		for (int l : cfg.levels)
+			h.add(l);
+		h.add(cfg.rotation.order).add(cfg.rotation.sign).add(cfg.treeRules.minHeight);
+		h.add(choices.trees ? treeBakeKey(*choices.trees) : uint64_t{0}).add(choices.clip).add(choices.standIns);
+		h.add(cfg.largeRefs).add(cfg.autoLod.key()).add(cfg.lodPickFit);
+		h.add(cfg.atlas.enabled).add(cfg.atlas.page).add(cfg.atlas.maxLodTile).add(cfg.atlas.maxFullTile).add(cfg.atlas.minTile);
+		h.add(choices.terrain != nullptr);
+		parts.options = h.h;
+	}
+	return parts;
+}
+
+uint64_t worldLodSharedKey(const WorldLodKeyParts& parts)
+{
+	return Fnv{}
+		.add(parts.version)
+		.add(parts.plugins)
+		.add(parts.assets)
+		.add(parts.texGen)
+		.add(parts.pbr)
+		.add(parts.bos)
+		.add(parts.terrain)
+		.add(parts.options)
+		.h;
+}
+
 uint64_t worldLodSharedKey(const vfs::AssetSource& assets, const std::vector<std::string>& plugins, const WorldLodConfig& cfg, const WorldLodChoices& choices)
 {
-	Fnv h;
-	h.add(kBuildVersion).add(kInputsVersion);
-	for (const auto& p : plugins)
-		if (!world::isGeneratedLodPlugin(p))
-			h.str(vfs::normalizePath(p)).add(assets.stamp(p));
-	h.add(assets.fingerprint({"meshes", "textures", "dyndolod", "lodsettings"}, {"meshes\\terrain", "meshes\\lodlite", "textures\\lodlite"}));
-	for (int l : cfg.levels)
-		h.add(l);
-	h.add(cfg.rotation.order).add(cfg.rotation.sign).add(cfg.treeRules.minHeight);
-	h.add(choices.trees ? treeBakeKey(*choices.trees) : uint64_t{0}).add(choices.clip).add(choices.standIns);
-	h.add(choices.texGen ? choices.texGen->fingerprint() : uint64_t{0});
-	h.add(choices.pbr ? choices.pbr->key() : uint64_t{0});  // PGLite, its settings and the PBRNifPatcher configs (not below meshes\ or textures\)
-	h.add(bosSwapsKey(assets));                             // Base Object Swapper Data\*_SWAP.ini files
-	h.add(cfg.largeRefs).add(cfg.autoLod.key()).add(cfg.lodPickFit);
-	h.add(cfg.atlas.enabled).add(cfg.atlas.page).add(cfg.atlas.maxLodTile).add(cfg.atlas.maxFullTile).add(cfg.atlas.minTile);
-	if (choices.terrain)  // only when on: keys of builds without terrain LOD stay as they were
-		h.add(terrainLodKey(*choices.terrain));
-	return h.h;
+	return worldLodSharedKey(worldLodSharedKeyParts(assets, plugins, cfg, choices));
 }
 
 uint64_t worldLodInputsKey(uint64_t sharedKey, std::string_view world) { return Fnv{}.add(sharedKey).str(vfs::normalizePath(world)).h; }
@@ -277,37 +318,90 @@ size_t removeWorldLod(const fs::path& out, std::string_view world)
 		n += fs::remove(pathBelow(out, f), ec) ? 1 : 0;
 	const std::string prefix = w + ".";  // textures\lodlite\atlas\<world>.<page>[_n].dds
 	for (auto& e : fs::directory_iterator(pathBelow(out, "textures\\lodlite\\atlas"), ec)) {
-		const std::string name = lower(e.path().filename().string());
+		const std::string name = lower(pathU8(e.path().filename()));
 		if (name.starts_with(prefix))
 			n += fs::remove(e.path(), ec) ? 1 : 0;
 	}
 	return n;
 }
 
-bool worldLodCurrent(const fs::path& out, std::string_view world, uint64_t key, LargeRefMode largeRefs)
+std::string worldLodRebuildReason(const fs::path& out, std::string_view world, uint64_t key, LargeRefMode largeRefs, const WorldLodKeyParts* parts)
 {
 	std::ifstream in(pathBelow(out, inputsPath(world)));
+	if (!in)
+		return "no completed build record";
 	std::string tag;
 	uint64_t was = 0;
-	if (!(in >> tag >> std::hex >> was) || tag != "inputs" || was != key)
-		return false;
+	if (!(in >> tag >> std::hex >> was) || tag != "inputs")
+		return "unreadable build record";
+	if (was != key) {
+		if (parts) {
+			std::string ptag;
+			WorldLodKeyParts old{};
+			if (in >> ptag >> std::hex >> old.version >> old.plugins >> old.assets >> old.texGen >> old.pbr >> old.bos >> old.terrain >> old.options && ptag == "parts") {
+				std::string diff;
+				auto add = [&](const char* name, uint64_t a, uint64_t b) {
+					if (a != b)
+						diff += (diff.empty() ? "" : ", ") + std::string(name);
+				};
+				add("version", old.version, parts->version);
+				add("plugins", old.plugins, parts->plugins);
+				add("assets", old.assets, parts->assets);
+				add("texgen", old.texGen, parts->texGen);
+				add("pbr", old.pbr, parts->pbr);
+				add("bos", old.bos, parts->bos);
+				add("terrain", old.terrain, parts->terrain);
+				add("options", old.options, parts->options);
+				if (!diff.empty())
+					return "inputs changed: " + diff;
+			}
+		}
+		return "inputs changed";
+	}
 	std::error_code ec;
 	const fs::path manifestFile = pathBelow(out, manifestPath(world));
 	if (!fs::exists(manifestFile, ec))
-		return false;
+		return "missing objects manifest";
 	const Manifest m = loadManifest(manifestFile);
-	for (auto& [k, e] : m.chunks)
-		if ((!e.empty && !fs::exists(pathBelow(out, objectChunkPath(world, k.level, k.x, k.y)), ec)) || !e.textures)
-			return false;  // (no texture list: a manifest from before they were listed; the chunk check adds them)
+	for (auto& [k, e] : m.chunks) {
+		if (!e.textures)
+			return "older manifest format";
+		if (!e.empty && !fs::exists(pathBelow(out, objectChunkPath(world, k.level, k.x, k.y)), ec))
+			return "missing chunk " + chunkFileName(world, k.level, k.x, k.y);
+	}
 	if (m.atlas && !fs::exists(pathBelow(out, treeAtlasPath(world)), ec))
-		return false;
-	return terrainLodPresent(out, world) && flatNormalTexturePresent(out) && pbrLodTexturesPresent(out) && texGenTexturesPresent(out) && standInListCurrent(out, world) && ringListCurrent(out, world, largeRefs) &&
-		dynamicListCurrent(out, world) && ObjectAtlas::present(out, world);
+		return "missing tree atlas";
+	if (!terrainLodPresent(out, world))
+		return "missing terrain LOD files";
+	if (!flatNormalTexturePresent(out))
+		return "missing flat normal texture";
+	if (!pbrLodTexturesPresent(out))
+		return "missing PBR LOD textures";
+	if (!texGenTexturesPresent(out))
+		return "missing stitched TexGen textures";
+	if (!standInListCurrent(out, world))
+		return "missing stand-ins list";
+	if (!ringListCurrent(out, world, largeRefs))
+		return "missing ring list";
+	if (!dynamicListCurrent(out, world))
+		return "missing dynamic list";
+	if (!ObjectAtlas::present(out, world))
+		return "missing object atlas";
+	return {};
 }
 
-void markWorldLodCurrent(const fs::path& out, std::string_view world, uint64_t key)
+bool worldLodCurrent(const fs::path& out, std::string_view world, uint64_t key, LargeRefMode largeRefs)
 {
-	replaceFile(pathBelow(out, inputsPath(world)), std::format("inputs {:016x}\n", key));
+	return worldLodRebuildReason(out, world, key, largeRefs).empty();
+}
+
+void markWorldLodCurrent(const fs::path& out, std::string_view world, uint64_t key, const WorldLodKeyParts* parts)
+{
+	std::string text = std::format("inputs {:016x}\n", key);
+	if (parts)
+		std::format_to(std::back_inserter(text), "parts {:016x} {:016x} {:016x} {:016x} {:016x} {:016x} {:016x} {:016x}\n",
+			parts->version, parts->plugins, parts->assets, parts->texGen, parts->pbr, parts->bos, parts->terrain, parts->options);
+	replaceFile(pathBelow(out, inputsPath(world)), text);
 }
 
 std::string treeListPath(std::string_view world)
@@ -346,10 +440,16 @@ WorldLodStats buildWorldLod(const WorldLodInputs& in, const WorldLodConfig& cfg,
 	// Refs drawn in -LargeRef shapes: the mid ring's, or the engine's large refs.
 	const std::unordered_set<uint32_t> ring = cfg.largeRefs == LargeRefMode::Ring ? ringRefs(model, *world, dynExcl) : std::unordered_set<uint32_t>{};
 	const std::unordered_set<uint32_t>& large = largeRefSet(cfg.largeRefs, *world, ring);
-	{  // not current until this build completes and its caller marks it
-		std::error_code ec;
-		fs::remove(pathBelow(in.out, inputsPath(world->editorId)), ec);
-	}
+	// Defer clearing lodlite\<world>.inputs until we actually begin modifying outputs on disk,
+	// so skipping a no-op recheck does not wipe the build record and force a rebuild next launch.
+	bool inputsCleared = false;
+	auto clearInputsMark = [&] {
+		if (!inputsCleared) {
+			inputsCleared = true;
+			std::error_code ec;
+			fs::remove(pathBelow(in.out, inputsPath(world->editorId)), ec);
+		}
+	};
 
 	// --- refs per chunk, every level at once
 	auto t = std::chrono::steady_clock::now();
@@ -430,12 +530,15 @@ WorldLodStats buildWorldLod(const WorldLodInputs& in, const WorldLodConfig& cfg,
 		const fs::path atlasFile = pathBelow(in.out, style.diffuse);
 		std::error_code ec;
 		if (old.atlas != atlasHash || !fs::exists(atlasFile, ec)) {
+			clearInputsMark();
 			atlas->write(atlasFile, in.gpu);
 			stats.atlasWritten = true;
 		}
 		const fs::path listFile = pathBelow(in.out, treeListPath(world->editorId));
-		if (!fs::exists(listFile, ec))
+		if (!fs::exists(listFile, ec)) {
+			clearInputsMark();
 			replaceFile(listFile, std::vector<uint8_t>(4, 0));
+		}
 	}
 
 	struct Job {
@@ -503,7 +606,11 @@ WorldLodStats buildWorldLod(const WorldLodInputs& in, const WorldLodConfig& cfg,
 			h.add(base.kind).str(base.model).str(base.lod[levelIdx]).add(static_cast<int>(covers.of(base)));
 			for (const auto& m : base.earlierModels)
 				h.str(m);
-			if (auto c = refLodModel(base, r->scale, j.key.level, in.lodModels, *in.assets, meshes, &cfg.autoLod)) {
+			auto c = refLodModel(base, r->scale, j.key.level, in.lodModels, *in.assets, meshes, &cfg.autoLod);
+			if (c && !c->generated && base.kind == world::BaseKind::Tree && !base.model.empty() &&
+				meshes.hasMissingDiffuse(c->path, base.model, textureSwaps(model, base)))
+				c.reset();
+			if (c) {
 				const std::string path = meshesPath(c->path);
 				h.str(path).add(stampOf(path)).add(dressInputsOf(c->path));
 				if (c->generated)  // simplified with these settings (budgets, errors)
@@ -687,7 +794,10 @@ WorldLodStats buildWorldLod(const WorldLodInputs& in, const WorldLodConfig& cfg,
 		replaceFile(file, nif::writeObjectLod(shapes, chunkCorner(j.key.x, j.key.y), chunkScale(j.key.level), chunkSegmentCount(j.key.level)));
 	};
 
-	parallel(toBuild(), runJob, true);
+	const auto buildJobs = toBuild();
+	if (!buildJobs.empty())
+		clearInputsMark();
+	parallel(buildJobs, runJob, true);
 
 	// 6. Atlas pages that gained or changed slots.
 	tPhase = std::chrono::steady_clock::now();

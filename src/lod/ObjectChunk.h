@@ -58,6 +58,9 @@ public:
 	// True when the DDS at Data-relative 'path' is in a format Skyrim SE can load directly (or is
 	// lodlite's own generated texture / absent, which is handled separately). Memoized per path.
 	bool isLoadableTexture(const std::string& path);
+	// True when any shape of the dressed model names a non-lodlite diffuse texture that is missing
+	// from VFS or unloadable (used to reject broken tree _lod meshes that expect TexGen output).
+	bool hasMissingDiffuse(const std::string& path, const std::string& fullModel, std::span<const TextureSwap> swaps = {});
 
 private:
 	const vfs::AssetSource& assets_;

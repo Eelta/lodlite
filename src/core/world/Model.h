@@ -109,12 +109,15 @@ struct Location {
 };
 
 // WRLD PNAM: what a child worldspace takes from its parent.
+inline constexpr uint16_t kParentUseLand = 0x01;
 inline constexpr uint16_t kParentUseLod = 0x02;
 
-// MATO: a directional material. No type field: what it is shows only in its editor ID and model.
+// MATO: a directional material.
 struct MaterialObject {
 	std::string editorId;
 	std::string model;  // MODL, relative to the meshes folder
+	bool singlePass = false;  // DATA +0x2C: single-pass shader (MODL unused)
+	bool snowFlag = false;    // DATA +0x30 bit 0 (SSE 52-byte DATA): Snow directional material
 };
 
 struct WorldModel {

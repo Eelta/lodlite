@@ -278,6 +278,12 @@ namespace {
 						mo.editorId = zstr(f);
 					else if (t == sig("MODL"))
 						mo.model = zstr(f);
+					else if (t == sig("DATA")) {
+						if (f.size() >= 0x30)
+							mo.singlePass = rd<uint32_t>(f, 0x2C) != 0;
+						if (f.size() >= 0x34)
+							mo.snowFlag = (rd<uint32_t>(f, 0x30) & 1) != 0;
+					}
 				});
 				out.materials.emplace_back(id, std::move(mo));
 			} else if (r.type == sig("TXST") && ctx.topLabel == r.type) {

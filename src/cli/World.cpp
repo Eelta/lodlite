@@ -103,7 +103,7 @@ namespace {
 			std::println(f, "{}\t{}\t{}\t{}\t{}\t{:.0f}\t{:.0f}", l, x, y, rows[n].ourVerts, rows[n].theirVerts, rows[n].theirsCovered * 100, rows[n].oursMatched * 100);
 		}
 		finishFile(f, report);
-		std::println("report {}", report.string());
+		std::println("report {}", pathU8(report));
 	}
 
 	// One `world` run. What every world shares (plugins, file index, TexGen rules, settings) is
@@ -126,8 +126,9 @@ namespace {
 			terrainCfg.bake.vertexColorStrength = a.terrainVertexColors ? 1.0f : 0.0f;
 			terrainCfg.defaultDiffuse = mo2.iniSetting("Landscape", "sDefaultLandDiffuseTexture");
 			terrainCfg.defaultNormal = mo2.iniSetting("Landscape", "sDefaultLandNormalTexture");
-			sharedKey = lod::worldLodSharedKey(assets, names, cfg,
+			sharedKeyParts = lod::worldLodSharedKeyParts(assets, names, cfg,
 				{a.trees ? &bake : nullptr, a.clip, texGen ? &*texGen : nullptr, true, pbr.get(), a.terrainTiles ? &terrainCfg : nullptr});
+			sharedKey = lod::worldLodSharedKey(sharedKeyParts);
 			if (pbr)
 				std::println("PGLite TruePBR: on ({} configs in PBRNifPatcher)", pbr->configFiles());
 			std::println("inputs: {} plugins, {} loose files in {} folders, {} archives ({:.1f} s: plugins {:.1f}, file index {:.1f}, TexGen rules {:.1f})", names.size(),
@@ -169,7 +170,8 @@ namespace {
 			const auto tw = std::chrono::steady_clock::now();
 			// Same plugins, files and settings as the last complete build, outputs in place: nothing to do.
 			const uint64_t inputsKey = lod::worldLodInputsKey(sharedKey, world);
-			if (!a.force && a.compare.empty() && lod::worldLodCurrent(a.out, world, inputsKey, cfg.largeRefs)) {
+			const std::string reason = a.force ? "forced" : !a.compare.empty() ? "compare" : lod::worldLodRebuildReason(a.out, world, inputsKey, cfg.largeRefs, &sharedKeyParts);
+			if (reason.empty()) {
 				std::println("{}: up to date, same inputs as the last build (--force 1 builds anyway); {:.1f} s", world, secondsSince(tw));
 				return 0;
 			}
@@ -179,7 +181,7 @@ namespace {
 				std::println("worldspace {} not found", world);
 				return 1;
 			}
-			std::println("--- {}", world);
+			std::println("--- {} ({})", world, reason);
 			const auto settings = lod::readLodSettings(assets, world);
 			if (settings)
 				std::println("LOD tree: south-west cell {},{}, {} cells across, levels {}-{}", settings->swX, settings->swY, settings->stride, settings->minLevel, settings->maxLevel);
@@ -231,7 +233,7 @@ namespace {
 			secondsSince(t0));
 
 			buildTerrain(world, worldId, terrain, settings);
-			lod::markWorldLodCurrent(a.out, world, inputsKey);  // every output written: the next run with these inputs has nothing to do
+			lod::markWorldLodCurrent(a.out, world, inputsKey, &sharedKeyParts);  // every output written: the next run with these inputs has nothing to do
 			std::println("stand-ins: {} models written this run, {} cells in {} ({}){}", st.standInCells, st.standInListCells, lod::standInListPath(world),
 				st.standInListWritten ? "written" : "unchanged", st.standInPluginRemoved ? "; lodlite.esp of an older build deleted (the SKSE plugin attaches them now)" : "");
 			if (cfg.largeRefs == lod::LargeRefMode::Ring)
@@ -250,7 +252,7 @@ namespace {
 				const fs::path theirs = fs::exists(a.compare / "meshes", ec) ? a.compare / "meshes" / "terrain" / vfs::normalizePath(world) / "objects" : a.compare;
 				fs::path report = a.report;
 				if (!report.empty() && severalWorlds)
-					report.replace_filename(std::format("{}.{}{}", report.stem().string(), world, report.extension().string()));
+					report.replace_filename(u8path(std::format("{}.{}{}", pathU8(report.stem()), world, pathU8(report.extension()))));
 				compareChunks(a, world, a.out / "meshes" / "terrain" / vfs::normalizePath(world) / "objects", theirs, report);
 			}
 			return 0;
@@ -347,6 +349,7 @@ namespace {
 		lod::WorldLodConfig cfg;
 		const lod::TreeBakeConfig bake;
 		lod::TerrainLodConfig terrainCfg;
+		lod::WorldLodKeyParts sharedKeyParts;
 		uint64_t sharedKey = 0;  // inputs every world's key starts from (lod::worldLodSharedKey)
 		std::unique_ptr<Parts> parts_;
 	};

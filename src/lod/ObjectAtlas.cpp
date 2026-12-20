@@ -152,7 +152,7 @@ ObjectAtlas::ObjectAtlas(fs::path out, std::string world, const ObjectAtlasConfi
 	std::error_code ec;
 	const std::string prefix = lower(vfs::normalizePath(world_)) + ".";
 	for (auto& e : fs::directory_iterator(pathBelow(out_, "textures\\lodlite\\atlas"), ec))
-		if (lower(e.path().filename().string()).starts_with(prefix))
+		if (lower(pathU8(e.path().filename())).starts_with(prefix))
 			fs::remove(e.path(), ec);
 }
 

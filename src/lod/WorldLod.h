@@ -115,12 +115,30 @@ struct WorldLodChoices {
 // The plugins (name and stamp, load order; generated LOD plugins left out), every file below
 // meshes\, textures\, dyndolod\ and lodsettings\ except lodlite's own outputs, the config and the choices.
 // Split in two so a run over many worlds lists the files once: the shared part, then per world.
+// Sub-hashes that compose worldLodSharedKey, stored alongside the combined key in
+// lodlite\<world>.inputs so logs can report which input group triggered a recheck.
+struct WorldLodKeyParts {
+	uint64_t version = 0;
+	uint64_t plugins = 0;
+	uint64_t assets = 0;
+	uint64_t texGen = 0;
+	uint64_t pbr = 0;
+	uint64_t bos = 0;
+	uint64_t terrain = 0;
+	uint64_t options = 0;
+};
+WorldLodKeyParts worldLodSharedKeyParts(const vfs::AssetSource& assets, const std::vector<std::string>& plugins, const WorldLodConfig& cfg, const WorldLodChoices& choices);
+uint64_t worldLodSharedKey(const WorldLodKeyParts& parts);
 uint64_t worldLodSharedKey(const vfs::AssetSource& assets, const std::vector<std::string>& plugins, const WorldLodConfig& cfg, const WorldLodChoices& choices);
 uint64_t worldLodInputsKey(uint64_t sharedKey, std::string_view worldEditorId);
+// Empty when the last complete build had this key and its outputs are in place; otherwise a
+// short human-readable reason explaining why the world needs to be rechecked.
+std::string worldLodRebuildReason(const std::filesystem::path& out, std::string_view worldEditorId, uint64_t key, LargeRefMode largeRefs,
+	const WorldLodKeyParts* parts = nullptr);
 // The last complete build had this key and its outputs are in place: chunk files, atlas, PBR
 // and stitched texture copies.
 bool worldLodCurrent(const std::filesystem::path& out, std::string_view worldEditorId, uint64_t key, LargeRefMode largeRefs);
-void markWorldLodCurrent(const std::filesystem::path& out, std::string_view worldEditorId, uint64_t key);
+void markWorldLodCurrent(const std::filesystem::path& out, std::string_view worldEditorId, uint64_t key, const WorldLodKeyParts* parts = nullptr);
 std::string inputsPath(std::string_view worldEditorId);  // lodlite\<world>.inputs
 
 // Deletes every output of a world (chunks, tree list, atlas pages, ring and stand-in lists,

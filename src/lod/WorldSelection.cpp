@@ -35,7 +35,7 @@ namespace {
 			const std::string lp = lower(p);
 			if (!lp.ends_with(".bto") || lp.find("\\objects\\") == std::string::npos)
 				return;
-			const auto c = parseChunkFileName(fs::path(lp).filename().string());
+			const auto c = parseChunkFileName(pathU8(u8path(lp).filename()));
 			if (!c)
 				return;
 			out[c->world].push_back({c->level, c->x, c->y, p, assets.origin(p)});
@@ -50,9 +50,9 @@ LodWorldSelection lodWorlds(const world::WorldModel& model, const vfs::AssetSour
 	// lodsettings\<world>.lod, by lower-case editor ID
 	std::map<std::string, std::string> settings;
 	assets.listFiles("lodsettings", [&](const std::string& p) {
-		const fs::path f(p);
-		if (lower(f.extension().string()) == ".lod")
-			settings.emplace(lower(f.stem().string()), p);
+		const fs::path f = u8path(p);
+		if (lower(pathU8(f.extension())) == ".lod")
+			settings.emplace(lower(pathU8(f.stem())), p);
 	});
 	std::map<uint32_t, const world::Worldspace*> byId;
 	for (auto& [id, w] : model.worlds)

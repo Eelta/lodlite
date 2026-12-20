@@ -1,5 +1,6 @@
 #include "ObjectChunk.h"
 #include "ImageIo.h"
+#include "util/Files.h"
 #include "util/Text.h"
 
 #include "LodCover.h"
@@ -160,7 +161,11 @@ std::vector<ChildWorldLod> childWorldLod(const world::WorldModel& model, uint32_
 	const ParentTwins twins(model, parent, worldRefs(parent, {}));
 	for (auto& [id, c] : model.children(worldId)) {
 		ChildWorldLod w{c};
-		if (!(c->parentFlags & world::kParentUseLod)) {
+		// Only merge child worldspaces that share both parent land and parent LOD (walled cities
+		// embedded in Tamriel like WhiterunWorld/SolitudeWorld/WindhelmWorld/RiftenWorld). Pocket
+		// or quest worlds with their own terrain or zero shared border twins at (0,0) must not
+		// project floating mountains/objects into the parent worldspace.
+		if ((c->parentFlags & (world::kParentUseLand | world::kParentUseLod)) != (world::kParentUseLand | world::kParentUseLod)) {
 			r.push_back(w);
 			continue;
 		}
@@ -171,7 +176,7 @@ std::vector<ChildWorldLod> childWorldLod(const world::WorldModel& model, uint32_
 			++w.candidates;
 			w.twins += twins.contains(&p);
 		}
-		w.merged = w.candidates == 0 || w.twins < w.candidates * kParentCopyShare;
+		w.merged = w.candidates > 0 && w.twins > 0 && w.twins < w.candidates * kParentCopyShare;
 		r.push_back(w);
 	}
 	return r;
@@ -222,7 +227,7 @@ std::vector<std::pair<ChunkName, std::filesystem::path>> objectChunkFiles(const 
 	std::vector<std::pair<ChunkName, std::filesystem::path>> out;
 	std::error_code ec;
 	for (const auto& e : std::filesystem::directory_iterator(dir, ec))
-		if (auto c = parseChunkFileName(e.path().filename().string()); c && iequals(c->world, world))
+		if (auto c = parseChunkFileName(pathU8(e.path().filename())); c && iequals(c->world, world))
 			out.emplace_back(std::move(*c), e.path());
 	return out;
 }
@@ -426,6 +431,21 @@ bool MeshCache::isLoadableTexture(const std::string& path)
 	return ddsLoadable_.try_emplace(key, ok).first->second;
 }
 
+bool MeshCache::hasMissingDiffuse(const std::string& path, const std::string& fullModel, std::span<const TextureSwap> swaps)
+{
+	const auto* parts = dressed(path, fullModel, swaps);
+	if (!parts)
+		return true;
+	for (const auto& m : *parts) {
+		const std::string diffPath = texturesPath(m.material.textures[0]);
+		if (diffPath.empty() || diffPath.starts_with(kLodliteTextures))
+			continue;
+		if (!assets_.stamp(diffPath) || !isLoadableTexture(diffPath))
+			return true;
+	}
+	return false;
+}
+
 std::optional<LodModelChoice> refLodModel(const world::BaseObject& base, float scale, int level, const LodModelIndex* lodModels,
 	const vfs::AssetSource& assets, MeshCache& meshes, const AutoLodConfig* autoLod)
 {
@@ -521,6 +541,13 @@ std::optional<RefOutcome> classifyRef(const ChunkRequest& req, const ChunkRef& c
 		o.model.clear();
 	}
 	else if (!meshes.get(o.model)) o.kind = K::MissingModel;
+	else if (base.kind == world::BaseKind::Tree && !generated && !base.model.empty() &&
+		meshes.hasMissingDiffuse(o.model, base.model, textureSwaps(*req.model, base))) {
+		// Shipped hybrid/3D tree _lod mesh expects a TexGen-only billboard texture not present in VFS:
+		// fall back to lodlite's baked tree impostor instead of drawing solid purple cards.
+		o.kind = K::Tree;
+		o.model.clear();
+	}
 	else if (isRockClutter(base) && meshes.size(o.model) * r->scale < kMinClutterSize) o.kind = K::SmallClutter;
 	return o;
 }

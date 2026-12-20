@@ -69,6 +69,16 @@ namespace lodlite::lod
 	// invoked under engine locks (e.g. BGSLargeRefData spinlock) never mutate the scene graph.
 	void QueueDetach(RE::NiPointer<RE::NiNode> a_node);
 
+	// Registers any BSWaterShaderProperty geometries in a_root with TESWaterSystem using a_baseId's
+	// TESWaterForm (falling back to a_world's water type / DefaultWater) so cloned ponds, pools, and
+	// streams receive proper water materials and reflections instead of rendering black.
+	// Must run on the main thread AFTER world transforms are updated.
+	std::size_t RegisterWaterShapes(RE::NiAVObject& a_root, RE::FormID a_baseId, RE::TESWorldSpace* a_world);
+
+	// Unregisters any BSWaterShaderProperty geometries in a_root from TESWaterSystem.
+	// Must run on the main thread before detaching/destroying the node.
+	void UnregisterWaterShapes(RE::NiAVObject& a_root);
+
 	// Number of jobs currently waiting for the loader thread.
 	std::size_t CloneLoaderQueued();
 }

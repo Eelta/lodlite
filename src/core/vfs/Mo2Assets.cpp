@@ -94,7 +94,7 @@ Mo2Assets::Mo2Assets(const Mo2Instance& mo2, const std::vector<std::string>& plu
 
 	std::vector<std::string> names = mo2.iniArchives();
 	for (auto& p : pluginsInOrder) {
-		const std::string stem = fs::path(p).stem().string();
+		const std::string stem = pathU8(u8path(p).stem());
 		names.push_back(stem + ".bsa");
 		names.push_back(stem + " - Textures.bsa");
 	}

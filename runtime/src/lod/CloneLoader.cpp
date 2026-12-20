@@ -9,6 +9,7 @@
 #include <condition_variable>
 #include <cstring>
 #include <deque>
+#include <limits>
 #include <mutex>
 #include <thread>
 #include <unordered_set>
@@ -20,8 +21,9 @@ namespace lodlite::lod
 	{
 		using Clock = std::chrono::steady_clock;
 
-		// Per-frame main-thread budget for delivering ready clones (attach + NiNode::Update)
-		// so cell transitions do not spike frame times.
+		// Per-frame main-thread budgets for detaching old clones and delivering ready clones
+		// so cell/world transitions do not spike frame times.
+		constexpr std::size_t kMaxDetachPerFrame = 64;
 		constexpr std::size_t kMaxDeliverPerFrame = 32;
 		constexpr double kMaxDeliverMsPerFrame = 2.0;
 
@@ -107,20 +109,37 @@ namespace lodlite::lod
 					std::thread([this] { Work(); }).detach();
 				}
 
-				// 1. Drain deferred scene-graph detaches strictly on the main thread after render.
-				std::vector<RE::NiPointer<RE::NiNode>> detaches;
-				{
-					std::lock_guard lock(detachMutex_);
-					detaches.swap(detaches_);
-				}
-				for (auto& n : detaches)
-					if (n && n->parent)
-						n->parent->DetachChild(n.get());
-
-				// 2. Deliver completed loads up to the per-frame budget.
+				// 1. Drain deferred scene-graph detaches strictly on the main thread after render, budgeted.
 				const auto t0 = Clock::now();
+				std::size_t detached = 0;
+				while (detached < kMaxDetachPerFrame) {
+					RE::NiPointer<RE::NiNode> n;
+					{
+						std::lock_guard lock(detachMutex_);
+						if (detaches_.empty())
+							break;
+						n = std::move(detaches_.front());
+						detaches_.pop_front();
+					}
+					if (n) {
+						UnregisterWaterShapes(*n);
+						if (n->parent)
+							n->parent->DetachChild(n.get());
+					}
+					++detached;
+					const double elapsedMs = std::chrono::duration<double, std::milli>(Clock::now() - t0).count();
+					if (elapsedMs >= kMaxDeliverMsPerFrame)
+						break;
+				}
+
+				// 2. Deliver completed loads up to the remaining per-frame budget.
 				std::size_t delivered = 0;
 				while (delivered < kMaxDeliverPerFrame) {
+					if (delivered > 0 || detached > 0) {
+						const double elapsedMs = std::chrono::duration<double, std::milli>(Clock::now() - t0).count();
+						if (elapsedMs >= kMaxDeliverMsPerFrame)
+							break;
+					}
 					CompletedJob done;
 					{
 						std::lock_guard lock(mutex_);
@@ -132,9 +151,6 @@ namespace lodlite::lod
 					if (done.onReady)
 						done.onReady(std::move(done.result));
 					++delivered;
-					const double elapsedMs = std::chrono::duration<double, std::milli>(Clock::now() - t0).count();
-					if (elapsedMs >= kMaxDeliverMsPerFrame)
-						break;
 				}
 			}
 
@@ -196,7 +212,7 @@ namespace lodlite::lod
 			std::condition_variable wake_;
 
 			std::mutex detachMutex_;
-			std::vector<RE::NiPointer<RE::NiNode>> detaches_;
+			std::deque<RE::NiPointer<RE::NiNode>> detaches_;
 		};
 
 		Loader& Singleton()
@@ -402,6 +418,52 @@ namespace lodlite::lod
 	void QueueDetach(RE::NiPointer<RE::NiNode> a_node)
 	{
 		Singleton().EnqueueDetach(std::move(a_node));
+	}
+
+	std::size_t RegisterWaterShapes(RE::NiAVObject& a_root, RE::FormID a_baseId, RE::TESWorldSpace* a_world)
+	{
+		auto* ws = RE::TESWaterSystem::GetSingleton();
+		if (!ws)
+			return 0;
+
+		std::vector<RE::BSGeometry*> waterGeos;
+		RE::BSVisit::TraverseScenegraphGeometries(&a_root, [&](RE::BSGeometry* a_geo) {
+			if (a_geo && netimmerse_cast<RE::BSWaterShaderProperty*>(a_geo->GetGeometryRuntimeData().shaderProperty.get()))
+				waterGeos.push_back(a_geo);
+			return RE::BSVisit::BSVisitControl::kContinue;
+		});
+		if (waterGeos.empty())
+			return 0;
+
+		RE::TESWaterForm* waterForm = nullptr;
+		if (auto* base = RE::TESForm::LookupByID<RE::TESBoundObject>(a_baseId)) {
+			if (auto* acti = base->As<RE::TESObjectACTI>())
+				waterForm = acti->waterForm;
+			if (!waterForm)
+				waterForm = base->GetWaterType();
+		}
+		if (!waterForm && a_world)
+			waterForm = a_world->worldWater ? a_world->worldWater : a_world->lodWater;
+		if (!waterForm)
+			waterForm = RE::TESForm::LookupByID<RE::TESWaterForm>(0x18);  // DefaultWater
+		if (!waterForm)
+			return 0;
+
+		for (auto* geo : waterGeos)
+			ws->AddWater(geo, waterForm, std::numeric_limits<float>::max(), nullptr, true, false);
+		return waterGeos.size();
+	}
+
+	void UnregisterWaterShapes(RE::NiAVObject& a_root)
+	{
+		auto* ws = RE::TESWaterSystem::GetSingleton();
+		if (!ws)
+			return;
+		RE::BSVisit::TraverseScenegraphGeometries(&a_root, [&](RE::BSGeometry* a_geo) {
+			if (a_geo && netimmerse_cast<RE::BSWaterShaderProperty*>(a_geo->GetGeometryRuntimeData().shaderProperty.get()))
+				ws->RemoveWater(a_geo);
+			return RE::BSVisit::BSVisitControl::kContinue;
+		});
 	}
 
 	std::size_t CloneLoaderQueued()

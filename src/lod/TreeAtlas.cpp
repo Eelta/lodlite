@@ -1,5 +1,6 @@
 #include "TreeAtlas.h"
 #include "ImageIo.h"
+#include "util/Files.h"
 
 #include <algorithm>
 #include <bit>
@@ -72,7 +73,7 @@ void TreeAtlas::write(const std::filesystem::path& ddsFile, render::Gpu* gpu) co
 {
 	render::saveDds(color_, ddsFile, {render::DdsFormat::BC7, 0.5f, true}, gpu);
 	auto n = ddsFile;
-	n.replace_filename(ddsFile.stem().string() + "_n.dds");
+	n.replace_filename(u8path(pathU8(ddsFile.stem()) + "_n.dds"));
 	render::saveDds(normal_, n, {render::DdsFormat::BC7}, gpu);
 }
 
