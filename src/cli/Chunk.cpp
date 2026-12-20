@@ -114,9 +114,9 @@ int chunk(const Args& a)
 	const uint32_t worldId = in.worldId;
 	const auto* w = in.world;
 	for (auto& c : lod::childWorldLod(model, worldId))
-		std::println("child worldspace {} (PNAM flags 0x{:02X}): {} ({} of {} object-LOD refs repeat a parent ref)", c.world->editorId,
+		std::println("child worldspace {} (PNAM flags 0x{:02X}): {} ({} of {} object-LOD refs repeat a parent ref{})", c.world->editorId,
 			c.world->parentFlags, c.merged ? "merged into LOD" : c.world->parentFlags & world::kParentUseLod ? "copy of the parent area, own LOD" : "own LOD",
-			c.twins, c.candidates);
+			c.twins, c.candidates, c.droppedOutliers ? std::format(", {} stray refs outside city skipped", c.droppedOutliers) : "");
 	const auto merged = lod::mergedChildren(model, worldId);
 	const auto names = pluginNames(in.files);
 	vfs::Mo2Assets assets(mo2, names);

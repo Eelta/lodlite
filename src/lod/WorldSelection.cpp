@@ -71,9 +71,12 @@ LodWorldSelection lodWorlds(const world::WorldModel& model, const vfs::AssetSour
 		}
 		if (const auto s = shipped.find(lower(w->editorId)); s != shipped.end()) {
 			std::set<std::array<int, 2>> cells;  // cells where a plugin places something
-			for (auto* each : [&] { auto v = mergedChildren(model, id); v.push_back(w); return v; }())
-				for (auto& [rid, r] : each->refs)
-					cells.insert(r.cell());
+			for (auto& [rid, r] : w->refs)
+				cells.insert(r.cell());
+			for (auto& m : mergedChildren(model, id))
+				for (auto& [rid, r] : m.world->refs)
+					if (m.includes(r))
+						cells.insert(r.cell());
 			size_t chunks = 0, bare = 0;
 			for (auto& c : s->second) {
 				if (c.level != 4)

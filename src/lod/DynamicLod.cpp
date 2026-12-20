@@ -255,7 +255,7 @@ nif::NifAnimationInfo DynamicModelIndex::inspect(const std::string& meshPath, co
 }
 
 DynamicSelection collectDynamicRefs(const world::WorldModel& model, const world::Worldspace& world,
-	const std::vector<const world::Worldspace*>& merged, const LodModelIndex* lodModels,
+	const std::vector<ChildWorldLod>& merged, const LodModelIndex* lodModels,
 	const DynamicModelIndex& dynamicModels, const vfs::AssetSource& assets)
 {
 	DynamicSelection sel;

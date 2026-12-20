@@ -124,7 +124,8 @@ std::optional<LodModelChoice> refLodModel(const world::BaseObject& base, float s
 	const vfs::AssetSource& assets, MeshCache& meshes, const AutoLodConfig* autoLod = nullptr);
 
 // Every ref of a world and its merged child worlds, sorted by FormID.
-std::vector<ChunkRef> worldRefs(const world::Worldspace* world, const std::vector<const world::Worldspace*>& merged);
+struct ChildWorldLod;
+std::vector<ChunkRef> worldRefs(const world::Worldspace* world, const std::vector<ChildWorldLod>& merged);
 
 // Child-world refs that repeat a parent-world ref (same model, within 8 units): cities often
 // place their walls in both worlds; LOD draws them once. Built from the refs at hand (a
@@ -154,20 +155,24 @@ bool objectLodCandidate(world::BaseKind kind);
 inline constexpr double kParentCopyShare = 0.1;
 struct ChildWorldLod {
 	const world::Worldspace* world = nullptr;
-	size_t candidates = 0;  // always-present refs with an object-LOD base kind and a model
-	size_t twins = 0;       // of those, refs that repeat a parent ref
-	bool merged = false;    // shown through the parent's LOD
+	size_t candidates = 0;       // always-present refs with an object-LOD base kind and a model
+	size_t twins = 0;            // of those, refs that repeat a parent ref
+	size_t droppedOutliers = 0;  // always-present object-LOD refs outside the city's connected cells (or at exact origin)
+	std::unordered_set<uint64_t> cells;  // packed cell keys reachable (8-connected) from twin cells
+	bool merged = false;         // shown through the parent's LOD
+
+	bool includes(const world::Placement& r) const;
 };
 std::vector<ChildWorldLod> childWorldLod(const world::WorldModel& model, uint32_t worldId);
-// The merged children of childWorldLod.
-std::vector<const world::Worldspace*> mergedChildren(const world::WorldModel& model, uint32_t worldId);
+// The merged children of childWorldLod (with their connected city-cell footprints).
+std::vector<ChildWorldLod> mergedChildren(const world::WorldModel& model, uint32_t worldId);
 
 struct ChunkRequest {
 	const world::WorldModel* model = nullptr;
 	const world::Worldspace* world = nullptr;
 	// Child worldspaces shown through this world's LOD (world::kParentUseLod). Their refs are
-	// added unless the parent has the same model at the same place.
-	std::vector<const world::Worldspace*> merged;
+	// added unless outside the city's connected cells or duplicating a parent ref.
+	std::vector<ChildWorldLod> merged;
 	const LodModelIndex* lodModels = nullptr;  // file-name matches; preferred over MNAM
 	const vfs::AssetSource* assets = nullptr;    // for CRC checks of full models and missing textures (ChunkStats)
 	int level = 4, x = 0, y = 0;

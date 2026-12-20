@@ -152,6 +152,33 @@ bool objectLodCandidate(world::BaseKind k)
 	return k == B::Static || k == B::MovableStatic || k == B::Tree || k == B::Activator || k == B::Furniture;
 }
 
+namespace {
+	uint64_t packCell(int x, int y)
+	{
+		return (uint64_t{static_cast<uint32_t>(x)} << 32) | static_cast<uint32_t>(y);
+	}
+
+	uint64_t packCell(std::array<int, 2> c) { return packCell(c[0], c[1]); }
+
+	std::array<int, 2> unpackCell(uint64_t k)
+	{
+		return {static_cast<int>(static_cast<uint32_t>(k >> 32)), static_cast<int>(static_cast<uint32_t>(k & 0xFFFFFFFFu))};
+	}
+
+	// Stray CK/engine origin markers placed at (0, 0, 0) (which sits ~5,900 u above Tamriel ground).
+	bool isExactOrigin(const world::Placement& r)
+	{
+		return std::abs(r.pos[0]) < 1.0f && std::abs(r.pos[1]) < 1.0f && std::abs(r.pos[2]) < 1.0f;
+	}
+}
+
+bool ChildWorldLod::includes(const world::Placement& r) const
+{
+	if (isExactOrigin(r))
+		return false;
+	return cells.empty() || cells.contains(packCell(r.cell()));
+}
+
 std::vector<ChildWorldLod> childWorldLod(const world::WorldModel& model, uint32_t worldId)
 {
 	std::vector<ChildWorldLod> r;
@@ -166,28 +193,62 @@ std::vector<ChildWorldLod> childWorldLod(const world::WorldModel& model, uint32_
 		// or quest worlds with their own terrain or zero shared border twins at (0,0) must not
 		// project floating mountains/objects into the parent worldspace.
 		if ((c->parentFlags & (world::kParentUseLand | world::kParentUseLod)) != (world::kParentUseLand | world::kParentUseLod)) {
-			r.push_back(w);
+			r.push_back(std::move(w));
 			continue;
 		}
+		std::unordered_set<uint64_t> populated;
+		std::unordered_set<uint64_t> twinCells;
 		for (auto& [rid, p] : c->refs) {
 			auto b = model.bases.find(p.base);
 			if (b == model.bases.end() || !objectLodCandidate(b->second.kind) || b->second.model.empty() || !p.alwaysPresent())
 				continue;
 			++w.candidates;
-			w.twins += twins.contains(&p);
+			if (isExactOrigin(p))
+				continue;
+			const uint64_t ck = packCell(p.cell());
+			populated.insert(ck);
+			if (twins.contains(&p)) {
+				++w.twins;
+				twinCells.insert(ck);
+			}
 		}
 		w.merged = w.candidates > 0 && w.twins > 0 && w.twins < w.candidates * kParentCopyShare;
-		r.push_back(w);
+		if (w.merged) {
+			// Restrict merged child-world geometry to the 8-connected city footprint reachable from
+			// its parent-twin cells so stray mod/CK refs left in disconnected cells (e.g. (0,0)
+			// floating thousands of units above Whiterun Tundra) are never projected into the parent.
+			std::vector<uint64_t> queue(twinCells.begin(), twinCells.end());
+			w.cells = twinCells;
+			for (size_t qi = 0; qi < queue.size(); ++qi) {
+				const auto [cx, cy] = unpackCell(queue[qi]);
+				for (int dx = -1; dx <= 1; ++dx)
+					for (int dy = -1; dy <= 1; ++dy) {
+						if (dx == 0 && dy == 0)
+							continue;
+						const uint64_t nk = packCell(cx + dx, cy + dy);
+						if (populated.contains(nk) && w.cells.insert(nk).second)
+							queue.push_back(nk);
+					}
+			}
+			for (auto& [rid, p] : c->refs) {
+				auto b = model.bases.find(p.base);
+				if (b == model.bases.end() || !objectLodCandidate(b->second.kind) || b->second.model.empty() || !p.alwaysPresent())
+					continue;
+				if (!w.includes(p))
+					++w.droppedOutliers;
+			}
+		}
+		r.push_back(std::move(w));
 	}
 	return r;
 }
 
-std::vector<const world::Worldspace*> mergedChildren(const world::WorldModel& model, uint32_t worldId)
+std::vector<ChildWorldLod> mergedChildren(const world::WorldModel& model, uint32_t worldId)
 {
-	std::vector<const world::Worldspace*> r;
+	std::vector<ChildWorldLod> r;
 	for (auto& w : childWorldLod(model, worldId))
 		if (w.merged)
-			r.push_back(w.world);
+			r.push_back(std::move(w));
 	return r;
 }
 
@@ -467,16 +528,15 @@ std::optional<LodModelChoice> refLodModel(const world::BaseObject& base, float s
 	return choice;
 }
 
-std::vector<ChunkRef> worldRefs(const world::Worldspace* world, const std::vector<const world::Worldspace*>& merged)
+std::vector<ChunkRef> worldRefs(const world::Worldspace* world, const std::vector<ChildWorldLod>& merged)
 {
 	std::vector<ChunkRef> out;
-	auto add = [&](const world::Worldspace* w) {
-		for (auto& [id, r] : w->refs)
-			out.push_back({id, &r, w});
-	};
-	add(world);
-	for (auto* w : merged)
-		add(w);
+	for (auto& [id, r] : world->refs)
+		out.push_back({id, &r, world});
+	for (auto& m : merged)
+		for (auto& [id, r] : m.world->refs)
+			if (m.includes(r))
+				out.push_back({id, &r, m.world});
 	std::ranges::sort(out, {}, &ChunkRef::id);
 	return out;
 }
@@ -558,16 +618,18 @@ namespace {
 	std::vector<ChunkRef> collectChunkRefs(const ChunkRequest& req)
 	{
 		std::vector<ChunkRef> collected;
-		auto collect = [&](const world::Worldspace* w) {
+		auto collect = [&](const world::Worldspace* w, const ChildWorldLod* filter) {
 			for (auto& [id, r] : w->refs) {
+				if (filter && !filter->includes(r))
+					continue;
 				const auto c = r.cell();
 				if (c[0] >= req.x && c[0] < req.x + req.level && c[1] >= req.y && c[1] < req.y + req.level)
 					collected.push_back({id, &r, w});
 			}
 		};
-		collect(req.world);
-		for (auto* w : req.merged)
-			collect(w);
+		collect(req.world, nullptr);
+		for (auto& m : req.merged)
+			collect(m.world, &m);
 		std::ranges::sort(collected, {}, &ChunkRef::id);
 		return collected;
 	}
