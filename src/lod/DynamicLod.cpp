@@ -195,8 +195,10 @@ const std::vector<uint32_t>& DynamicModelIndex::copyCrcs(const std::string& mesh
 {
 	{
 		std::lock_guard lock(cache_->mutex);
-		if (auto it = cache_->crc.find(meshPath); it != cache_->crc.end())
+		if (auto it = cache_->crc.find(meshPath); it != cache_->crc.end()) {
+			(void)assets.copiesStamp(meshPath);  // ensure per-world dependency trackers record all-copies dep on cache hit
 			return it->second;
+		}
 	}
 	std::vector<uint32_t> crcs;
 	try {

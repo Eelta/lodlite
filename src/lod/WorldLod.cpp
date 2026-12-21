@@ -51,6 +51,7 @@ namespace {
 	// The whole-build check's own version: bumped for a code change the inputs key cannot see but
 	// whose chunk hashes already single out the chunks it changes, so the next run does the chunk
 	// check once and rebuilds only those (kBuildVersion would rebuild every chunk).
+	// 10: exact per-world asset dependency tracking (.deps) + narrow LOD-discovery fingerprint + content-hashed deterministic BOS key;
 	// 9: restrict merged child-world refs to 8-connected city cells reachable from twin cells (drops stray disconnected (0,0) refs);
 	// 8: exclude non-embedded child worldspaces (require UseLand|UseLod and >0 twins), NotWL hybrid tree missing-diffuse fallback, single-pass MATO snow fix, parent full-model stand-in dedup;
 	// 7: standalone waterfall/water-feature dynamic LOD fallback (BSWaterShaderProperty/BSEffectShaderProperty) + 20-cell tall waterfall reach;
@@ -60,7 +61,7 @@ namespace {
 	// 3: dynamic LOD clutter filter tightened (sky clouds, fog, river rapids, lanterns, grain mills);
 	// 2: chunk hash covers the auto-LOD settings of generated models (outputs built while it did not
 	// kept chunks whose generated models changed); 1: alternate textures (MODS) on LOD shapes.
-	constexpr uint64_t kInputsVersion = 9;
+	constexpr uint64_t kInputsVersion = 10;
 	// Bump when the same inputs would produce different chunk files (builder or writer
 	// changes): every chunk is then rebuilt once.
 	constexpr uint64_t kBuildVersion = 31;  // 31: dynamic/animated/quest-switched refs promoted to lodlite\<world>.dynamic and excluded from static chunks; 30: shapes with no normal map get textures\lodlite\flat_n.dds; 29: chunk hash covers the terrain each clipped ref reaches (was the chunk + 3 cells); 28: atlas keys planned after clipping (no slot for a part clipped away); 27: objsnowHD of 26 reverted; 25: ground-blend skirts left out (groundBlendShape); 24: objects with no LOD model get one simplified from the full model (AutoLod); 23: models drawn as the game does (skinned shapes posed, active NiSwitchNode child only); 22: -LargeRef shapes hold the mid ring (MidRing: RNAM of every plugin); 21: large refs overridden by a non-master plugin are not large; 20: object LOD atlas; 19: refs ordered and hashed by FormKey, dress inputs hashed; 18: large-ref extra data named DOLRED; 17: TexGen-rule LOD textures stitched by lodlite; 16: snow / ash cover shapes; 15: small rock clutter left out; 13: ground clip depth 16 (was 128); 12: and under the water; 11: triangles under the terrain clipped; 10: LOD-only textures follow the PBR patcher (9: stand-in models get a BSFadeNode root)
@@ -230,6 +231,39 @@ std::string manifestPath(std::string_view world) { return std::format("lodlite\\
 
 std::string inputsPath(std::string_view world) { return std::format("lodlite\\{}.inputs", vfs::normalizePath(world)); }
 
+std::string depsPath(std::string_view world) { return std::format("lodlite\\{}.deps", vfs::normalizePath(world)); }
+
+namespace {
+	constexpr std::string_view kDepsHeader = "deps 1";
+
+	std::optional<std::vector<vfs::AssetDep>> readWorldLodDeps(const fs::path& out, std::string_view world)
+	{
+		std::ifstream in(pathBelow(out, depsPath(world)));
+		if (std::string hdr; !std::getline(in, hdr) || hdr != kDepsHeader)
+			return std::nullopt;
+		std::vector<vfs::AssetDep> deps;
+		char kind = 0;
+		uint64_t stamp = 0;
+		while (in >> kind >> std::hex >> stamp) {
+			std::string path;
+			std::getline(in >> std::ws, path);
+			if (!path.empty() && (kind == 'S' || kind == 'C'))
+				deps.push_back({std::move(path), stamp, kind == 'C'});
+		}
+		return deps;
+	}
+
+	std::string formatChangedList(const std::vector<std::string>& items, size_t total)
+	{
+		std::string s;
+		for (size_t i = 0; i < items.size() && i < 3; ++i)
+			s += (s.empty() ? "" : ", ") + items[i];
+		if (total > 3)
+			s += std::format(", +{} more", total - 3);
+		return s;
+	}
+}
+
 WorldLodKeyParts worldLodSharedKeyParts(const vfs::AssetSource& assets, const std::vector<std::string>& plugins, const WorldLodConfig& cfg, const WorldLodChoices& choices)
 {
 	WorldLodKeyParts parts;
@@ -241,23 +275,12 @@ WorldLodKeyParts worldLodSharedKeyParts(const vfs::AssetSource& assets, const st
 				h.str(vfs::normalizePath(p)).add(assets.stamp(p));
 		parts.plugins = h.h;
 	}
-	// Exclude our own outputs and non-world-LOD subtrees (actors, armor, weapons, clothes, hair,
-	// interface, magic, camera, animobjects) so runtime/character tools writing to overwrite
-	// (RaceMenu, BodySlide, Nemesis/Pandora, FaceGen, PhotoMode, MCM) do not trigger rebuilds.
-	parts.assets = assets.fingerprint(
-		{"meshes", "textures", "dyndolod", "lodsettings"},
-		{"meshes\\terrain", "meshes\\lodlite", "textures\\lodlite",
-			"meshes\\actors", "textures\\actors",
-			"meshes\\armor", "textures\\armor",
-			"meshes\\weapons", "textures\\weapons",
-			"meshes\\clothes", "textures\\clothes",
-			"meshes\\hair", "textures\\hair",
-			"meshes\\interface", "textures\\interface",
-			"meshes\\magic", "textures\\magic",
-			"meshes\\camera", "meshes\\animobjects"});
+	// Narrow discovery fingerprint covering archives and files that can introduce newly discovered
+	// LOD/dynamic assets; exact per-world mesh/texture dependencies are verified via lodlite\<world>.deps.
+	parts.assets = assets.lodDiscoveryFingerprint();
 	parts.texGen = choices.texGen ? choices.texGen->fingerprint() : uint64_t{0};
 	parts.pbr = choices.pbr ? choices.pbr->key() : uint64_t{0};
-	parts.bos = bosSwapsKey(assets);
+	parts.bos = choices.bosKey ? *choices.bosKey : bosSwapsKey(assets);
 	parts.terrain = choices.terrain ? terrainLodKey(*choices.terrain) : uint64_t{0};
 	{
 		Fnv h;
@@ -314,7 +337,7 @@ size_t removeWorldLod(const fs::path& out, std::string_view world)
 	n += removeTerrainLod(out, world);  // its textures are outside the folders removed whole
 	removeTree(std::format("meshes\\terrain\\{}", w));  // object chunks and the tree list: all ours in the output
 	removeTree(standInFolder(world));
-	for (const std::string& f : {manifestPath(world), inputsPath(world), ringListPath(world), dynamicListPath(world), standInListPath(world), objectAtlasStatePath(world), treeAtlasPath(world),
+	for (const std::string& f : {manifestPath(world), inputsPath(world), depsPath(world), ringListPath(world), dynamicListPath(world), standInListPath(world), objectAtlasStatePath(world), treeAtlasPath(world),
 			 treeAtlasPath(world).substr(0, treeAtlasPath(world).size() - 4) + "_n.dds"})
 		n += fs::remove(pathBelow(out, f), ec) ? 1 : 0;
 	const std::string prefix = w + ".";  // textures\lodlite\atlas\<world>.<page>[_n].dds
@@ -326,7 +349,8 @@ size_t removeWorldLod(const fs::path& out, std::string_view world)
 	return n;
 }
 
-std::string worldLodRebuildReason(const fs::path& out, std::string_view world, uint64_t key, LargeRefMode largeRefs, const WorldLodKeyParts* parts)
+std::string worldLodRebuildReason(const fs::path& out, std::string_view world, uint64_t key, LargeRefMode largeRefs, const WorldLodKeyParts* parts,
+	const vfs::AssetSource* assets, const std::vector<std::string>* bosChanged)
 {
 	std::ifstream in(pathBelow(out, inputsPath(world)));
 	if (!in)
@@ -341,16 +365,22 @@ std::string worldLodRebuildReason(const fs::path& out, std::string_view world, u
 			WorldLodKeyParts old{};
 			if (in >> ptag >> std::hex >> old.version >> old.plugins >> old.assets >> old.texGen >> old.pbr >> old.bos >> old.terrain >> old.options && ptag == "parts") {
 				std::string diff;
-				auto add = [&](const char* name, uint64_t a, uint64_t b) {
-					if (a != b)
+				auto add = [&](const char* name, uint64_t a, uint64_t b, const std::string& detail = {}) {
+					if (a != b) {
 						diff += (diff.empty() ? "" : ", ") + std::string(name);
+						if (!detail.empty())
+							diff += " (" + detail + ")";
+					}
 				};
+				std::string bosDetail;
+				if (old.bos != parts->bos && bosChanged && !bosChanged->empty())
+					bosDetail = formatChangedList(*bosChanged, bosChanged->size());
 				add("version", old.version, parts->version);
 				add("plugins", old.plugins, parts->plugins);
 				add("assets", old.assets, parts->assets);
 				add("texgen", old.texGen, parts->texGen);
 				add("pbr", old.pbr, parts->pbr);
-				add("bos", old.bos, parts->bos);
+				add("bos", old.bos, parts->bos, bosDetail);
 				add("terrain", old.terrain, parts->terrain);
 				add("options", old.options, parts->options);
 				if (!diff.empty())
@@ -358,6 +388,23 @@ std::string worldLodRebuildReason(const fs::path& out, std::string_view world, u
 			}
 		}
 		return "inputs changed";
+	}
+	if (assets) {
+		const auto deps = readWorldLodDeps(out, world);
+		if (!deps)
+			return "missing asset dependency record";
+		std::vector<std::string> changed;
+		size_t changedCount = 0;
+		for (const auto& d : *deps) {
+			const uint64_t now = d.copies ? assets->copiesStamp(d.path) : assets->stamp(d.path);
+			if (now != d.stamp) {
+				if (changed.size() < 3)
+					changed.push_back(d.path);
+				++changedCount;
+			}
+		}
+		if (changedCount > 0)
+			return "inputs changed: assets (" + formatChangedList(changed, changedCount) + ")";
 	}
 	std::error_code ec;
 	const fs::path manifestFile = pathBelow(out, manifestPath(world));
@@ -403,6 +450,29 @@ void markWorldLodCurrent(const fs::path& out, std::string_view world, uint64_t k
 		std::format_to(std::back_inserter(text), "parts {:016x} {:016x} {:016x} {:016x} {:016x} {:016x} {:016x} {:016x}\n",
 			parts->version, parts->plugins, parts->assets, parts->texGen, parts->pbr, parts->bos, parts->terrain, parts->options);
 	replaceFile(pathBelow(out, inputsPath(world)), text);
+}
+
+void writeWorldLodDeps(const fs::path& out, std::string_view world, const std::vector<vfs::AssetDep>& deps, bool mergeExisting)
+{
+	std::map<std::string, vfs::AssetDep> merged;
+	if (mergeExisting) {
+		if (auto old = readWorldLodDeps(out, world))
+			for (auto& d : *old)
+				merged.emplace(d.path, std::move(d));
+	}
+	for (const auto& d : deps) {
+		auto it = merged.find(d.path);
+		if (it == merged.end())
+			merged.emplace(d.path, d);
+		else {
+			it->second.stamp = d.stamp;
+			it->second.copies = it->second.copies || d.copies;
+		}
+	}
+	std::string text = std::format("{}\n", kDepsHeader);
+	for (const auto& [_, d] : merged)
+		std::format_to(std::back_inserter(text), "{} {:016x} {}\n", d.copies ? 'C' : 'S', d.stamp, d.path);
+	replaceFile(pathBelow(out, depsPath(world)), text);
 }
 
 std::string treeListPath(std::string_view world)
@@ -506,9 +576,15 @@ WorldLodStats buildWorldLod(const WorldLodInputs& in, const WorldLodConfig& cfg,
 	style.normal = style.diffuse.substr(0, style.diffuse.size() - 4) + "_n.dds";
 	if (in.impostors) {
 		std::vector<const TreeImpostor*> used;
-		for (auto& [m, scale] : treeScale)
-			if (auto* imp = in.impostors->get(m); imp && wantsBillboard(*imp, scale, cfg.treeRules))
-				used.push_back(imp);
+		for (auto& [m, scale] : treeScale) {
+			(void)in.assets->stamp(m);  // track tree mesh even if empty/removed or served from shared cache
+			if (auto* imp = in.impostors->get(m)) {
+				for (const auto& d : imp->deps)
+					(void)in.assets->stamp(d);
+				if (wantsBillboard(*imp, scale, cfg.treeRules))
+					used.push_back(imp);
+			}
+		}
 		stats.treeModels = treeScale.size();
 		stats.atlasModels = used.size();
 		for (uint32_t width : {4096u, 8192u}) {

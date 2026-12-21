@@ -296,6 +296,11 @@ void FullModelMaterials::hashInputs(Fnv& h, const std::vector<nif::Mesh>& lod) c
 		const std::string diffuse = texturesPath(m.material.textures[0]);
 		if (diffuse.empty())
 			continue;
+		// Record diffuse/normal textures in AssetSource dependency trackers even when a texture is
+		// missing or not atlased (does not change chunkHash value).
+		(void)assets_.stamp(diffuse);
+		const std::string explicitNormal = texturesPath(m.material.textures[1]);
+		(void)assets_.stamp(explicitNormal.empty() ? normalOf(diffuse) : explicitNormal);
 		const TexGenRule* rule = texGen_ ? texGen_->find(diffuse) : nullptr;
 		const std::string pbr = pbrCounterpart(diffuse);
 		h.add(rule && texGenBuildable(*rule, *texGen_, assets_)).add(assets_.stamp(pbr) != 0).add(assets_.stamp(normalOf(pbr)) != 0);

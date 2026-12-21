@@ -242,8 +242,23 @@ const TreeImpostor* TreeImpostorCache::get(const std::string& model)
 	}
 	Fnv key;
 	key.bytes(bytes->data(), bytes->size());
-	for (auto& m : *meshes)
+	std::vector<std::string> deps;
+	deps.push_back(path);
+	auto addTexDep = [&](const std::string& raw) {
+		std::string p = vfs::normalizePath(raw);
+		if (p.empty())
+			return;
+		if (!p.starts_with("textures\\"))
+			p = "textures\\" + p;
+		deps.push_back(std::move(p));
+	};
+	for (auto& m : *meshes) {
 		key.add(textureHash(m.material.textures[0])).add(textureHash(m.material.textures[1]));
+		addTexDep(m.material.textures[0]);
+		addTexDep(m.material.textures[1]);
+	}
+	std::ranges::sort(deps);
+	deps.erase(std::ranges::unique(deps).begin(), deps.end());
 	for (uint64_t v : bakeValues(cfg_))
 		key.add(v);
 
@@ -251,10 +266,29 @@ const TreeImpostor* TreeImpostorCache::get(const std::string& model)
 	t->model = path;
 	t->key = key.h;
 	t->set = cfg_.views;
+	t->deps = std::move(deps);
 	const auto file = dir_ / std::format("{:016x}.bin", key.h);
 	std::error_code ec;
 	if (std::filesystem::is_regular_file(file, ec)) {
 		if (deserialize(readFile(file), *t) && t->views.size() == treeViews(cfg_.views).size()) {
+			t->deps = [&] {
+				// deserialize overwrites fields it serializes; keep deps populated from current NIF.
+				std::vector<std::string> d;
+				d.push_back(path);
+				for (auto& m : *meshes) {
+					for (int k = 0; k < 2; ++k) {
+						std::string p = vfs::normalizePath(m.material.textures[k]);
+						if (!p.empty()) {
+							if (!p.starts_with("textures\\"))
+								p = "textures\\" + p;
+							d.push_back(std::move(p));
+						}
+					}
+				}
+				std::ranges::sort(d);
+				d.erase(std::ranges::unique(d).begin(), d.end());
+				return d;
+			}();
 			++stats_.loaded;
 			slot = std::move(t);
 			return slot.get();

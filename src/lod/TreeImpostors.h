@@ -52,6 +52,7 @@ struct TreeImpostor {
 	TreeViewSet set;
 	std::vector<render::BakedView> views;  // treeViews(set) order
 	float topHeight = 0;  // model-space Z for the horizontal plane (median depth seen from above)
+	std::vector<std::string> deps;  // normalized mesh + diffuse/normal texture paths for dependency tracking
 };
 
 class TreeImpostorCache {

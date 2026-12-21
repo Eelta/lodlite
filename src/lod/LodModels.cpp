@@ -132,8 +132,10 @@ const std::vector<uint32_t>& LodModelIndex::copyCrcs(const std::string& meshPath
 {
 	{
 		std::lock_guard lock(crcs_->mutex);
-		if (auto it = crcs_->byPath.find(meshPath); it != crcs_->byPath.end())
+		if (auto it = crcs_->byPath.find(meshPath); it != crcs_->byPath.end()) {
+			(void)assets.copiesStamp(meshPath);  // ensure per-world dependency trackers record all-copies dep on cache hit
 			return it->second;
+		}
 	}
 	std::vector<uint32_t> crcs;
 	assets.forEachCopy(meshPath, [&](const std::vector<uint8_t>& b) {
