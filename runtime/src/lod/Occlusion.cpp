@@ -154,10 +154,10 @@ namespace lodlite::lod
 			const REL::Relocation<CheckVisFn>& a_orig)
 		{
 			// Skyrim's native occlusion bypass gates:
-			//   ID 379910 (byte_14200FF89): cleared while World Map is open, reset to 1 on close.
-			//   ID 402260 (byte_14315B6A1): set while camera is above MHDT + threshold (flying/dragons).
-			static REL::Relocation<const std::uint8_t*> enableOcclusion{ REL::ID(379910) };
-			static REL::Relocation<const std::uint8_t*> cameraAboveMax{ REL::ID(402260) };
+			//   bEnableOcclusion (SE 508303, AE 379910): cleared while World Map is open, reset to 1 on close.
+			//   bCameraAboveMaxHeight (SE 516109, AE 402260): set while camera is above MHDT + threshold (flying/dragons).
+			static REL::Relocation<const std::uint8_t*> enableOcclusion{ REL::RelocationID(508303, 379910) };
+			static REL::Relocation<const std::uint8_t*> cameraAboveMax{ REL::RelocationID(516109, 402260) };
 			if (*enableOcclusion == 0 || *cameraAboveMax != 0)
 				return 1;
 			if (!a_node || !a_cell)
@@ -182,9 +182,9 @@ namespace lodlite::lod
 			return 0;
 		}
 
-		// Two call sites to BGSTerrainNode::CheckVisibility (ID 31865) inside BGSTerrainNode::Update (ID 31835):
-		//   +0x117: a3 = 0 (3x3 cell neighborhood preload/unload gate)
-		//   +0x129: a3 = 1 (exact cell show/hide gate)
+		// Two call sites to BGSTerrainNode::CheckVisibility (SE 31073, AE 31865) inside BGSTerrainNode::Update (SE 31048, AE 31835):
+		//   occurrence 0 (SE +0x49, AE +0x117): a3 = 0 (3x3 cell neighborhood preload/unload gate)
+		//   occurrence 1 (SE +0x5B, AE +0x129): a3 = 1 (exact cell show/hide gate)
 		struct CheckVisPreload
 		{
 			static std::uint8_t thunk(std::byte* a_node, RE::TESObjectCELL* a_cell, std::uint8_t a_exact)
@@ -208,8 +208,10 @@ namespace lodlite::lod
 	{
 		if (s_installed)
 			return true;
-		const bool h0 = engine::HookCall<CheckVisPreload>(REL::ID(31835), 0x117, REL::ID(31865), "occlusion preload");
-		const bool h1 = engine::HookCall<CheckVisShow>(REL::ID(31835), 0x129, REL::ID(31865), "occlusion visibility");
+		const std::ptrdiff_t preloadHint = REL::Module::IsSE() ? 0x49 : 0x117;
+		const std::ptrdiff_t showHint = REL::Module::IsSE() ? 0x5B : 0x129;
+		const bool h0 = engine::HookCall<CheckVisPreload>(REL::RelocationID(31048, 31835), REL::RelocationID(31073, 31865), 0x340, 0, preloadHint, "occlusion preload");
+		const bool h1 = engine::HookCall<CheckVisShow>(REL::RelocationID(31048, 31835), REL::RelocationID(31073, 31865), 0x340, 1, showHint, "occlusion visibility");
 		s_installed = h0 && h1;
 		if (s_installed)
 			logger::info("occlusion: hooked BGSTerrainNode::CheckVisibility");

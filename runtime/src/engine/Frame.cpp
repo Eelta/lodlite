@@ -13,7 +13,7 @@ namespace {
 	std::mutex s_tasksMutex;
 	std::vector<std::function<void()>> s_tasks;
 
-	// Main::Update (ID 36564) +0xC26: a call (to ID 21873) after the frame was rendered.
+	// Main::Update (SE 35565, AE 36564) -> post-render call (SE 21400, AE 21873).
 	struct FramePoint
 	{
 		static void thunk()
@@ -36,7 +36,15 @@ namespace {
 
 bool InstallFrameHook()
 {
-	return HookCall<FramePoint>(REL::ID(36564), 0xC26, REL::ID(21873), "frame hook");
+	const auto ver = REL::Module::get().version();
+	std::ptrdiff_t hint = 0xC26;
+	if (REL::Module::IsSE())
+		hint = 0x743;
+	else if (ver < SKSE::RUNTIME_SSE_1_6_1130)
+		hint = 0xC21;
+	else if (ver >= SKSE::RUNTIME_SSE_1_7_99)
+		hint = 0xC38;
+	return HookCall<FramePoint>(REL::RelocationID(35565, 36564), REL::RelocationID(21400, 21873), 0xF00, 0, hint, "frame hook");
 }
 
 void AddFrameCallback(std::function<void()> a_callback)

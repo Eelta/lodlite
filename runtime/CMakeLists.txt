@@ -1,14 +1,14 @@
 cmake_minimum_required(VERSION 3.24)
-project(lodlite VERSION 0.6.7 LANGUAGES CXX)
+project(lodlite VERSION 0.7.0 LANGUAGES CXX)
 
-# lodlite in game: engine fixes LOD depends on, stand-ins (and later the runtime LOD build). AE only, like LOD Probe.
+# lodlite in game: engine fixes LOD depends on, stand-ins, mid ring, dynamic LOD, and occlusion (SE 1.5.97 + AE/GOG 1.6.x + AE 1.7.x).
 set(CMAKE_CXX_STANDARD 23)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
 set(CMAKE_MSVC_RUNTIME_LIBRARY "MultiThreaded$<$<CONFIG:Debug>:Debug>DLL")
 set(CMAKE_INTERPROCEDURAL_OPTIMIZATION_RELEASE ON)
 set(CMAKE_EXPORT_COMPILE_COMMANDS ON)
 
-set(ENABLE_SKYRIM_SE OFF CACHE BOOL "" FORCE)
+set(ENABLE_SKYRIM_SE ON CACHE BOOL "" FORCE)
 set(ENABLE_SKYRIM_AE ON CACHE BOOL "" FORCE)
 set(ENABLE_SKYRIM_VR OFF CACHE BOOL "" FORCE)
 set(BUILD_TESTS OFF CACHE BOOL "" FORCE)
