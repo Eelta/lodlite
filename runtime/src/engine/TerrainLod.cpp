@@ -88,11 +88,13 @@ bool InstallTerrainTick()
 	// (`[node+0x10]->state & 0x70000000` in {0x30000000, 0x40000000}) and level shift match.
 	if (!VerifyFunction(REL::ID(31060), 0x4B5220, "\x48\x89\x4C\x24\x08\x55\x56\x41\x54\x48\x83\xEC"sv, "terrain segment update"))
 		return false;
+	// Explicit length: the prologue contains a NUL byte (`80 7C 24 50 00`), so use a sized view.
+	constexpr std::string_view kCalleeBytes{ "\x40\x53\x48\x83\xEC\x20\x80\x7C\x24\x50\x00\x49\x8B\xC1\x4D\x8B", 16 };
 	constexpr HookSpec kSpec{
 		.callerRva = 0x4B2960,
 		.targetRva = 0x4B3B90,
 		.siteRva = 0x4B2BCD,
-		.targetBytes = "\x40\x53\x48\x83\xEC\x20\x80\x7C\x24\x50\x00\x49\x8B\xC1\x4D\x8B"sv,
+		.targetBytes = kCalleeBytes,
 	};
 	if (!HookCall<RoundRobinUpdate>(REL::ID(31017), 0x26D, REL::ID(31041), "terrain tick", kSpec))
 		return false;

@@ -42,11 +42,13 @@ namespace {
 bool InstallFrameHook()
 {
 	// SE bytes: E8 48 2C D3 FF at RVA 0x5B3733; callee prologue resets TLS offsets 0x638/0x610/0x630.
+	// Explicit length: the prologue contains NUL bytes, so a "..."sv literal would stop at the first one.
+	constexpr std::string_view kCalleeBytes{ "\x8B\x0D\x82\x10\x1B\x03\x65\x48\x8B\x04\x25\x58\x00\x00\x00", 15 };
 	constexpr HookSpec kSpec{
 		.callerRva = 0x5B2FF0,
 		.targetRva = 0x2E6380,
 		.siteRva = 0x5B3733,
-		.targetBytes = "\x8B\x0D\x82\x10\x1B\x03\x65\x48\x8B\x04\x25\x58\x00\x00\x00"sv,
+		.targetBytes = kCalleeBytes,
 	};
 	return HookCall<FramePoint>(REL::ID(35565), 0x743, REL::ID(21400), "frame hook", kSpec);
 }
