@@ -7,6 +7,7 @@
 #include "engine/LargeRefLod.h"
 #include "lod/DynamicLod.h"
 #include "lod/MidRing.h"
+#include "lod/Occlusion.h"
 #include "lod/StandIns.h"
 
 #include <cctype>
@@ -77,8 +78,13 @@ SKSEPluginLoad(const SKSE::LoadInterface* a_skse)
 	SKSE::AllocTrampoline(512);
 	logger::info("lodlite {} loaded (Skyrim SE 1.5.97 build)", LODLITE_VERSION);
 	const bool midRingEnabled = readIniBool("MidRing", "bEnabled", true);
+	const bool occlusionEnabled = readIniBool("Occlusion", "bEnabled", true);
 	static bool s_standInsEnabled = true;
 	s_standInsEnabled = readIniBool("StandIns", "bEnabled", true);
+	if (occlusionEnabled)
+		lodlite::lod::InstallOcclusion();
+	else
+		logger::info("occlusion: disabled via lodlite.ini");
 	if (!lodlite::engine::InstallFrameHook()) {
 		logger::error("no frame hook: mid ring and stand-ins off");
 		lodlite::engine::InstallLargeRefLodFix(nullptr);

@@ -86,6 +86,10 @@ struct Placement {
 
 	// In every game, whatever quests have done: what static LOD can show.
 	bool alwaysPresent() const;
+	// Persistent + IsFullLOD (0x10400, "Neverfade"): Skyrim's engine always keeps the full 3D
+	// model loaded and drawn across its own worldspace, so zero-plugin LOD must omit it to avoid
+	// overlapping duplicate geometry.
+	bool isFullLod() const;
 	uint16_t plugin = 0;            // load-order entry of the winning record
 
 	std::array<int, 2> cell() const;  // exterior cell grid from position

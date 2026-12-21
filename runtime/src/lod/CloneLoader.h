@@ -23,8 +23,14 @@ namespace lodlite::lod
 	// disabled (quest/script hid it), or its real 3D is attached in a loaded cell and faded in.
 	bool ShouldCullCopyForRef(RE::FormID a_ref);
 
-	// Applies TESModelTextureSwap (MODS) alternate texture sets from a_base onto cloned geometries
-	// without mutating BSModelDB's shared prototype materials. Returns the number of swapped shapes.
+	// Applies TESModelTextureSwap (MODS) alternate texture sets from a_base onto cloned geometries.
+	// Upstream 0.7.0 calls Skyrim's native TESModelTextureSwap::Apply (AE 1.6.1170 REL::ID 14837;
+	// upstream table RelocationID(14660, 14837)); this SE 1.5.97-only port calls its verified twin
+	// (SE REL::ID 14660 / RVA 0x19BAA0, see CloneLoader.cpp) and keeps the 0.6.5 SE C++ material-swap
+	// path as a fallback if that load-time ABI gate ever fails. Native Apply handles unique material
+	// cloning, ClearTextures + LoadTextureSet (preserving Community Shaders TruePBR hooks),
+	// NullTextureSet culling, SetupGeometry, and FinishSetupGeometry.
+	// Must run on the main thread. Returns the number of matched alternate-texture slots.
 	std::size_t ApplyTextureSwaps(RE::NiAVObject& a_copy, const RE::TESBoundObject* a_base);
 
 	// Starts NiTimeControllers, preserves selective-update & property-controller flags required

@@ -9,10 +9,8 @@ about 1-2 seconds, and a changed load order rebuilds only the chunks whose input
 load order itself (plugins, loose files, archives), with or without PGLite or any other patcher.
 Also registers a Tools menu entry ("lodlite: Update LOD") for manual incremental or forced rebuilds.
 
-Skyrim SE 1.5.97 build: the offline builder works on SE 1.5.97; the AE-only SKSE runtime (MidRing,
-dynamic LOD, city stand-ins) is not part of this port, so a missing lodlite.dll is the expected
-state. The onAboutToRun hook keeps the game launch even when the build fails or the runtime is
-absent; `warn_missing_runtime` (off by default here) re-enables the upstream preflight popup.
+Skyrim SE 1.5.97 / MO2 2.4.4: use the matching SE runtime, never the upstream AE DLL.
+The offline tool can run without SKSE; warn_missing_runtime controls the preflight popup.
 """
 import subprocess
 import time
@@ -99,7 +97,7 @@ class Lodlite(mobase.IPluginTool):
         return "Updates lodlite's distant LOD from the load order before the game starts (and from the Tools menu). SE 1.5.97 / MO2 2.4.4 build."
 
     def version(self) -> mobase.VersionInfo:
-        return mobase.VersionInfo(0, 6, 5, mobase.ReleaseType.ALPHA)
+        return mobase.VersionInfo(0, 7, 0, mobase.ReleaseType.ALPHA)
 
     def displayName(self) -> str:
         return "lodlite: Update LOD"
@@ -123,7 +121,7 @@ class Lodlite(mobase.IPluginTool):
             ),
             mobase.PluginSetting(
                 "warn_missing_runtime",
-                "Warn before launch when SKSE\\Plugins\\lodlite.dll is missing. Off by default in the SE 1.5.97 build: the AE-only runtime is not ported, LOD build and launch work without it",
+                "Warn before launch when SKSE\\Plugins\\lodlite.dll is missing. Use the SE 1.5.97 port, not the AE DLL. Offline generation works without it.",
                 False,
             ),
         ]

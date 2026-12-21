@@ -30,6 +30,11 @@ public:
 	// overlaps the full model's most (FitPick), else the last in path order. Thread-safe.
 	std::optional<std::string> find(const std::string& fullModel, int level, const vfs::AssetSource& assets) const;
 
+	// True when a LOD model found via an overridden earlier MODL still fits the winning fullModel
+	// (same geometry renamed by a patcher/snow variant, or bounding box overlaps/stays inside
+	// fullModel). Rejects stale vanilla LODs when a mod replaces a mesh with a different shape/size.
+	bool fitsEarlier(const std::string& fullModel, const std::string& earlierModel, const std::string& lodPath, const vfs::AssetSource& assets) const;
+
 	size_t names() const { return byName_.size(); }
 	size_t files() const { return files_; }
 

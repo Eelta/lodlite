@@ -18,6 +18,12 @@ bool Placement::alwaysPresent() const
 	return !(flags & RecFlag::Deleted) && !startsDisabled && !switchable;
 }
 
+bool Placement::isFullLod() const
+{
+	constexpr uint32_t kNeverfade = RecFlag::Persistent | RecFlag::IsFullLod;
+	return (flags & kNeverfade) == kNeverfade;
+}
+
 std::array<int, 2> Placement::cell() const
 {
 	return {static_cast<int>(std::floor(pos[0] / 4096.0f)), static_cast<int>(std::floor(pos[1] / 4096.0f))};

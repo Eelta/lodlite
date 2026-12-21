@@ -10,6 +10,7 @@
 #include "LodModels.h"
 #include "LodSettings.h"
 #include "MidRing.h"
+#include "OcclusionFile.h"
 #include "PbrPatcher.h"
 #include "ObjectChunk.h"
 #include "TreeBillboards.h"
@@ -52,6 +53,7 @@ struct WorldLodInputs {
 	const world::Terrain* terrain = nullptr;  // clips object triangles under the ground (null: none)
 	const TexGenRules* texGen = nullptr;      // LOD textures stitched from current textures (null: LOD models' own)
 	const PbrPatcher* pbr = nullptr;          // PGLite's TruePBR rules on full models (null: PGLite not active)
+	std::optional<PbrLodTone> pbrTone;        // pre-detected CS PBR tone (avoids tracking SettingsUser.json in world deps)
 	const DynamicModelIndex* dynamicModels = nullptr;  // dynamic / animated / night-glow LOD index (null: disabled)
 	LodSettings settings;                     // chunk grid origin and extent (LODSettings\\<world>.lod; default: cell 0,0, unbounded)
 };
@@ -81,6 +83,7 @@ struct WorldLodStats {
 	RingList ring;                                // lodlite\<world>.ring (MidRing; ring mode)
 	bool ringListRemoved = false;                 // engine mode: a ring list of an earlier build deleted
 	DynamicStats dynamic;                         // lodlite\<world>.dynamic (DynamicLod)
+	OcclusionFileStats occlusion;                 // lodlite\<world>.tvdt (OcclusionFile)
 	PbrLodTextureStats pbrTextures;               // LOD copies of PBR albedo (LodMaterials)
 	TexGenTextureStats texGenTextures;            // stitched LOD textures (TexGenTextures)
 	ObjectAtlasStats objectAtlas;                 // object LOD atlas (ObjectAtlas)

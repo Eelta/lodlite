@@ -199,6 +199,7 @@ namespace {
 				in.terrain = &terrain;
 			in.texGen = texGen ? &*texGen : nullptr;
 			in.pbr = pbr.get();
+			in.pbrTone = lod::detectPbrLodTone(assets);
 			in.dynamicModels = &p.dynamicModels;
 			in.settings = settings.value_or(lod::LodSettings{});
 			auto st = lod::buildWorldLod(in, cfg, [](const std::string& s) { std::println("{}", s); });
@@ -250,6 +251,11 @@ namespace {
 				st.dynamic.total, st.dynamic.switchable, st.dynamic.animated, st.dynamic.nightGlow, st.dynamic.excludedFromStatic,
 				lod::dynamicListPath(world), st.dynamic.written ? "written" : "unchanged",
 				st.dynamic.unnamed ? std::format("; {} refs left out (plugin without a name)", st.dynamic.unnamed) : "");
+			if (st.occlusion.cells)
+				std::println("occlusion: {} cells, {} ({}{}, {:.2f} s)", st.occlusion.cells, lod::tvdtFilePath(world),
+					st.occlusion.written ? "written" : "unchanged",
+					st.occlusion.written ? std::format(", avg {:.1f}% blocks visible", st.occlusion.avgVisiblePct) : "",
+					st.occlusion.seconds);
 
 			if (!a.compare.empty()) {
 				// --compare: the other generator's objects folder, or its Data folder (several worlds)

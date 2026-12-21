@@ -1,5 +1,6 @@
 #include "lod/CloneLoader.h"
 
+#include "engine/CallHook.h"
 #include "engine/Frame.h"
 #include "engine/HavokThread.h"
 
@@ -36,6 +37,9 @@ namespace lodlite::lod
 		struct CompletedJob
 		{
 			CloneResult result;
+			const RE::TESBoundObject* base = nullptr;
+			bool applyTextureSwaps = false;
+			std::function<bool()> isLive;
 			std::function<void(CloneResult)> onReady;
 		};
 
@@ -149,6 +153,8 @@ namespace lodlite::lod
 						done = std::move(ready_.front());
 						ready_.pop_front();
 					}
+					if (done.result.node && done.base && done.applyTextureSwaps && (!done.isLive || done.isLive()))
+						done.result.swappedShapes = ApplyTextureSwaps(*done.result.node, done.base);
 					if (done.onReady)
 						done.onReady(std::move(done.result));
 					++delivered;
@@ -182,8 +188,6 @@ namespace lodlite::lod
 					CloneResult res;
 					res.node = LoadCopy(job.req.model);
 					if (res.node && job.req.base) {
-						if (job.req.applyTextureSwaps)
-							res.swappedShapes = ApplyTextureSwaps(*res.node, job.req.base);
 						if (job.req.applyDirectionalMaterial) {
 							res.material = ApplyDirectionalMaterial(*res.node, job.req.base);
 							if ((res.material == DirectionalMaterial::kMultipass || res.material == DirectionalMaterial::kNoShape) &&
@@ -199,7 +203,7 @@ namespace lodlite::lod
 						continue;  // target vanished while loading: drop without bothering the main thread
 
 					std::lock_guard lock(mutex_);
-					ready_.push_back({ std::move(res), std::move(job.onReady) });
+					ready_.push_back({ std::move(res), job.req.base, job.req.applyTextureSwaps, std::move(job.req.isLive), std::move(job.onReady) });
 				}
 			}
 
@@ -258,6 +262,38 @@ namespace lodlite::lod
 		return !fade || fade->GetRuntimeData().currentFade >= 1.0f;
 	}
 
+	namespace
+	{
+		// SE 1.5.97 fail-closed gate for the native MODS texture-swap function upstream 0.7.0 calls
+		// as TESModelTextureSwap::Apply, AE 1.6.1170 REL::ID 14837 (upstream table: RelocationID(14660, 14837)).
+		// The 1.5.97 Address Library has no matching entry (SE 14837 is an unrelated getter), so the SE
+		// twin was identified from the executable itself and later confirmed by upstream 0.7.0's table:
+		//   * SE REL::ID 14660, RVA 0x19BAA0. Callers obtain the first argument through the virtual
+		//     slot +0x30 on a TESForm (TESModel::GetAsModelTextureSwap) and pass the NiAVObject being built;
+		//   * it reads the TESModelTextureSwap MODS array at +0x28 and count at +0x30 and skips
+		//     index3D == -1, exactly like the AE function upstream calls;
+		//   * the geometry visitor it drives calls SE 99865 = AE 106510 LoadTextureSet(0): the AE
+		//     106505..106516 and SE 99860..99871 families map one-to-one in order across the same
+		//     twelve functions (RVAs 0x14AD1D0.. / 0x12C5490.., deltas 0x1E7D20..0x1E7DB0), and the
+		//     CommonLib-verified NiAVObject::SetRefraction pair 106513/99868 has the same 0x1E7D20
+		//     delta as 106510/99865. SE 99861 sets the geometry culling bit +0xF4 bit 0, also matching
+		//     upstream's notes on AE 14837 (NullTextureSet culling, SetupGeometry helpers).
+		// If the RVA or prologue differs, ApplyTextureSwaps uses the 0.6.5 SE manual path below.
+		inline constexpr std::uint64_t kNativeApplyRva = 0x19BAA0;
+		inline constexpr char kNativeApplyPrologue[] = "\x48\x85\xD2\x0F\x84\x95\x01\x00\x00\x56\x57\x41\x56\x48\x83\xEC\x50";
+		inline constexpr std::size_t kNativeApplyPrologueSize = 17;
+
+		bool NativeTextureSwapApplyVerified()
+		{
+			static const bool verified = [] {
+				return engine::VerifyFunction(REL::ID(14660), kNativeApplyRva,
+					std::string_view(kNativeApplyPrologue, kNativeApplyPrologueSize),
+					"texture swap apply (SE TESModelTextureSwap::Apply)");
+			}();
+			return verified;
+		}
+	}
+
 	std::size_t ApplyTextureSwaps(RE::NiAVObject& a_copy, const RE::TESBoundObject* a_base)
 	{
 		if (!a_base)
@@ -267,6 +303,10 @@ namespace lodlite::lod
 		if (!swap || !swap->alternateTextures || swap->numAlternateTextures == 0)
 			return 0;
 
+		// Count geometries in the same preorder traversal as Skyrim's TESModelTextureSwap::Apply
+		// (AE 1.6.1170 sub_1401E8A20; SE 1.5.97 twin REL::ID 14660) and pre-validate entries so a
+		// corrupt ESP with a null textureSet or a shader property with a null material cannot crash
+		// inside the engine function.
 		std::vector<RE::BSGeometry*> geoms;
 		RE::BSVisit::TraverseScenegraphGeometries(&a_copy, [&](RE::BSGeometry* a_geo) {
 			if (a_geo)
@@ -276,6 +316,38 @@ namespace lodlite::lod
 		if (geoms.empty())
 			return 0;
 
+		std::size_t matched = 0;
+		for (std::uint32_t i = 0; i < swap->numAlternateTextures; ++i) {
+			const auto& alt = swap->alternateTextures[i];
+			if (alt.index3D == static_cast<std::uint32_t>(-1))
+				continue;
+			if (!alt.textureSet)
+				return 0;  // native Apply calls BGSTextureSet::CreateBSShaderTextureSet without null-checking
+			if (alt.index3D < geoms.size()) {
+				auto* sp = geoms[alt.index3D]->GetGeometryRuntimeData().shaderProperty.get();
+				if (sp && (netimmerse_cast<RE::BSLightingShaderProperty*>(sp) || netimmerse_cast<RE::BSGrassShaderProperty*>(sp)) && !sp->material)
+					return 0;
+				++matched;
+			}
+		}
+		if (matched == 0)
+			return 0;
+
+		if (NativeTextureSwapApplyVerified()) {
+			// Skyrim SE 1.5.97 twin of upstream's TESModelTextureSwap::Apply (AE REL::ID 14837):
+			// SE REL::ID 14660 (RVA 0x19BAA0). Calls BGSTextureSet::CreateBSShaderTextureSet, clones
+			// shared materials via SetMaterial(mat, true), assigns the texture set, calls
+			// ClearTextures + LoadTextureSet(0) (SE 99865 / AE 106510; needed for vanilla
+			// OnLoadTextureSet and Community Shaders TruePBR), handles NullTextureSet culling
+			// (kAppCulled) and runs SetupGeometry + FinishSetupGeometry.
+			static REL::Relocation<void (*)(RE::TESModelTextureSwap*, RE::NiAVObject*)> apply{ REL::ID(14660) };
+			apply(swap, &a_copy);
+			return matched;
+		}
+		logger::warn("texture swap apply: SE 1.5.97 native function not verified; using the 0.6.5 SE manual material-swap path");
+
+		// 0.6.5 SE fallback: clone the lighting material per matched geometry (kept for robustness
+		// only; a pristine 1.5.97 executable always takes the native path above).
 		std::size_t swapped = 0;
 		for (std::uint32_t i = 0; i < swap->numAlternateTextures; ++i) {
 			const auto& alt = swap->alternateTextures[i];

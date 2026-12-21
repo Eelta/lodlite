@@ -293,6 +293,8 @@ DynamicSelection collectDynamicRefs(const world::WorldModel& model, const world:
 		if (base.model.empty() || isMarkerModel(base.model))
 			continue;
 		const bool isChildWorld = cr.world != &world;
+		if (!isChildWorld && r.isFullLod())
+			continue;
 		if (isChildWorld && r.alwaysPresent() && twins.contains(&r))
 			continue;
 

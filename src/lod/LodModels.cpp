@@ -33,6 +33,23 @@ namespace {
 		return lower(name);
 	}
 
+	// Base stem with common generator/snow suffixes removed, to recognize same-shape renames
+	// (_pgpatcher_dups\N\..., *_blend, *_snow, *_lightsn, *_heavysn) without reading NIFs.
+	std::string canonicalStem(const std::string& path)
+	{
+		std::string s = stemOf(path);
+		for (bool stripped = true; stripped;) {
+			stripped = false;
+			for (std::string_view suf : {"_blend", "_heavysn", "_lightsn", "_snow", "_heavy", "_light"}) {
+				if (s.size() > suf.size() && s.ends_with(suf)) {
+					s.resize(s.size() - suf.size());
+					stripped = true;
+				}
+			}
+		}
+		return s;
+	}
+
 	// Box of a model as compared: a full model's solid shapes (as the audit reads it), a LOD model
 	// without its ground-blend skirts (as chunks draw it); nullopt when unreadable or empty.
 	std::optional<ModelBox> modelBox(const std::string& meshPath, const vfs::AssetSource& assets, bool lodModel)
@@ -213,6 +230,18 @@ std::optional<std::string> LodModelIndex::find(const std::string& fullModel, int
 	if (const Files* p = it->second.any.pick(level))
 		return choose(fullModel, *p, assets);
 	return std::nullopt;
+}
+
+bool LodModelIndex::fitsEarlier(const std::string& fullModel, const std::string& earlierModel, const std::string& lodPath, const vfs::AssetSource& assets) const
+{
+	if (fullModel.empty() || canonicalStem(fullModel) == canonicalStem(earlierModel))
+		return true;
+	const auto full = box(meshesPathOf(fullModel), false, assets);
+	const auto lod = box(meshesPathOf(lodPath), true, assets);
+	if (!full || !lod)
+		return true;
+	const float pad = fitTolerance(full->diagonal(), lod->diagonal());
+	return boxOverlap(*full, *lod, pad) >= 0.55f || boxContained(*lod, *full, pad) >= 0.80f;
 }
 
 }

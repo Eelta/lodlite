@@ -7,6 +7,7 @@
 #include "StandIns.h"
 #include "TerrainLod.h"
 #include "LodCover.h"
+#include "OcclusionFile.h"
 
 #include "ObjectAtlas.h"
 #include "TreeAtlas.h"
@@ -51,6 +52,8 @@ namespace {
 	// The whole-build check's own version: bumped for a code change the inputs key cannot see but
 	// whose chunk hashes already single out the chunks it changes, so the next run does the chunk
 	// check once and rebuilds only those (kBuildVersion would rebuild every chunk).
+	// 12: zero-plugin conservative TVDT occlusion file (lodlite\<world>.tvdt) built alongside world LOD;
+	// 11: omit own-world Persistent|IsFullLOD (0x10400) Neverfade refs from static LOD, MidRing, and DynamicLod + guard earlierModels fallback against mismatched replacement meshes;
 	// 10: exact per-world asset dependency tracking (.deps) + narrow LOD-discovery fingerprint + content-hashed deterministic BOS key;
 	// 9: restrict merged child-world refs to 8-connected city cells reachable from twin cells (drops stray disconnected (0,0) refs);
 	// 8: exclude non-embedded child worldspaces (require UseLand|UseLod and >0 twins), NotWL hybrid tree missing-diffuse fallback, single-pass MATO snow fix, parent full-model stand-in dedup;
@@ -61,7 +64,7 @@ namespace {
 	// 3: dynamic LOD clutter filter tightened (sky clouds, fog, river rapids, lanterns, grain mills);
 	// 2: chunk hash covers the auto-LOD settings of generated models (outputs built while it did not
 	// kept chunks whose generated models changed); 1: alternate textures (MODS) on LOD shapes.
-	constexpr uint64_t kInputsVersion = 10;
+	constexpr uint64_t kInputsVersion = 12;
 	// Bump when the same inputs would produce different chunk files (builder or writer
 	// changes): every chunk is then rebuilt once.
 	constexpr uint64_t kBuildVersion = 31;  // 31: dynamic/animated/quest-switched refs promoted to lodlite\<world>.dynamic and excluded from static chunks; 30: shapes with no normal map get textures\lodlite\flat_n.dds; 29: chunk hash covers the terrain each clipped ref reaches (was the chunk + 3 cells); 28: atlas keys planned after clipping (no slot for a part clipped away); 27: objsnowHD of 26 reverted; 25: ground-blend skirts left out (groundBlendShape); 24: objects with no LOD model get one simplified from the full model (AutoLod); 23: models drawn as the game does (skinned shapes posed, active NiSwitchNode child only); 22: -LargeRef shapes hold the mid ring (MidRing: RNAM of every plugin); 21: large refs overridden by a non-master plugin are not large; 20: object LOD atlas; 19: refs ordered and hashed by FormKey, dress inputs hashed; 18: large-ref extra data named DOLRED; 17: TexGen-rule LOD textures stitched by lodlite; 16: snow / ash cover shapes; 15: small rock clutter left out; 13: ground clip depth 16 (was 128); 12: and under the water; 11: triangles under the terrain clipped; 10: LOD-only textures follow the PBR patcher (9: stand-in models get a BSFadeNode root)
@@ -267,7 +270,7 @@ namespace {
 WorldLodKeyParts worldLodSharedKeyParts(const vfs::AssetSource& assets, const std::vector<std::string>& plugins, const WorldLodConfig& cfg, const WorldLodChoices& choices)
 {
 	WorldLodKeyParts parts;
-	parts.version = Fnv{}.add(kBuildVersion).add(kInputsVersion).h;
+	parts.version = Fnv{}.add(kBuildVersion).add(kInputsVersion).str("Cabbage-Rift-1").h;
 	{
 		Fnv h;
 		for (const auto& p : plugins)
@@ -279,7 +282,7 @@ WorldLodKeyParts worldLodSharedKeyParts(const vfs::AssetSource& assets, const st
 	// LOD/dynamic assets; exact per-world mesh/texture dependencies are verified via lodlite\<world>.deps.
 	parts.assets = assets.lodDiscoveryFingerprint();
 	parts.texGen = choices.texGen ? choices.texGen->fingerprint() : uint64_t{0};
-	parts.pbr = choices.pbr ? choices.pbr->key() : uint64_t{0};
+	parts.pbr = Fnv{}.add(choices.pbr ? choices.pbr->key() : uint64_t{0}).add(pbrLodToneKey(detectPbrLodTone(assets))).h;
 	parts.bos = choices.bosKey ? *choices.bosKey : bosSwapsKey(assets);
 	parts.terrain = choices.terrain ? terrainLodKey(*choices.terrain) : uint64_t{0};
 	{
@@ -337,7 +340,7 @@ size_t removeWorldLod(const fs::path& out, std::string_view world)
 	n += removeTerrainLod(out, world);  // its textures are outside the folders removed whole
 	removeTree(std::format("meshes\\terrain\\{}", w));  // object chunks and the tree list: all ours in the output
 	removeTree(standInFolder(world));
-	for (const std::string& f : {manifestPath(world), inputsPath(world), depsPath(world), ringListPath(world), dynamicListPath(world), standInListPath(world), objectAtlasStatePath(world), treeAtlasPath(world),
+	for (const std::string& f : {manifestPath(world), inputsPath(world), depsPath(world), ringListPath(world), dynamicListPath(world), standInListPath(world), tvdtFilePath(world), objectAtlasStatePath(world), treeAtlasPath(world),
 			 treeAtlasPath(world).substr(0, treeAtlasPath(world).size() - 4) + "_n.dds"})
 		n += fs::remove(pathBelow(out, f), ec) ? 1 : 0;
 	const std::string prefix = w + ".";  // textures\lodlite\atlas\<world>.<page>[_n].dds
@@ -423,9 +426,10 @@ std::string worldLodRebuildReason(const fs::path& out, std::string_view world, u
 		return "missing terrain LOD files";
 	if (!flatNormalTexturePresent(out))
 		return "missing flat normal texture";
-	if (!pbrLodTexturesPresent(out))
+	const PbrLodTone pbrTone = assets ? detectPbrLodTone(*assets) : PbrLodTone{};
+	if (!pbrLodTexturesPresent(out, pbrTone))
 		return "missing PBR LOD textures";
-	if (!texGenTexturesPresent(out))
+	if (!texGenTexturesPresent(out, pbrTone))
 		return "missing stitched TexGen textures";
 	if (!standInListCurrent(out, world))
 		return "missing stand-ins list";
@@ -433,6 +437,10 @@ std::string worldLodRebuildReason(const fs::path& out, std::string_view world, u
 		return "missing ring list";
 	if (!dynamicListCurrent(out, world))
 		return "missing dynamic list";
+	if (assets) {
+		if (const auto ls = readLodSettings(*assets, world); ls && !tvdtFileCurrent(out, world, *ls))
+			return "missing occlusion data";
+	}
 	if (!ObjectAtlas::present(out, world))
 		return "missing object atlas";
 	return {};
@@ -550,7 +558,7 @@ WorldLodStats buildWorldLod(const WorldLodInputs& in, const WorldLodConfig& cfg,
 					buckets[{level, k[0], k[1]}].push_back({id, &r, w});
 				}
 			if (b->second.kind == world::BaseKind::Tree && !b->second.model.empty() &&
-				r.alwaysPresent()) {
+				r.alwaysPresent() && !(w == world && r.isFullLod())) {
 				float& s = treeScale[meshesPath(b->second.model)];
 				s = std::max(s, r.scale);
 			}
@@ -683,6 +691,9 @@ WorldLodStats buildWorldLod(const WorldLodInputs& in, const WorldLodConfig& cfg,
 		const int levelIdx = lodLevelIndex(j.key.level);
 		Fnv h;
 		h.add(kBuildVersion).add(j.key).add(cfg.rotation.order).add(cfg.rotation.sign).add(cfg.treeRules.minHeight);
+		// Refresh paired Riften architecture without invalidating unrelated chunk geometry.
+		if (world->editorId == "Tamriel" && j.key.x <= 43 && j.key.x + j.key.level > 40 &&
+			j.key.y <= -21 && j.key.y + j.key.level > -24) h.str("Cabbage-Rift-1");
 		h.add(in.texGen ? in.texGen->fingerprint() : 0);
 		bool trees = false;
 		std::vector<std::pair<int, int>> clipCells;  // cells whose terrain can clip a part of this chunk
@@ -690,6 +701,8 @@ WorldLodStats buildWorldLod(const WorldLodInputs& in, const WorldLodConfig& cfg,
 			const auto& base = model.bases.at(r->base);
 			h.add(keys.of(id)).add(w == world).add(large.contains(id) && w == world).add(dynExcl && dynExcl->contains(id));
 			h.add(keys.of(r->base)).add(r->pos).add(r->rot).add(r->scale).add(r->flags).add(r->startsDisabled).add(r->switchable);
+			if (w == world && r->isFullLod())
+				h.add(uint8_t{1});
 			h.add(base.kind).str(base.model).str(base.lod[levelIdx]).add(static_cast<int>(covers.of(base)));
 			for (const auto& m : base.earlierModels)
 				h.str(m);
@@ -806,9 +819,10 @@ WorldLodStats buildWorldLod(const WorldLodInputs& in, const WorldLodConfig& cfg,
 	// re-checked for changes) and stitched TexGen textures: the atlas reads them. (Those no chunk
 	// points at any more go after every world is built: removeUnusedLodTextures.)
 	auto tPhase = std::chrono::steady_clock::now();
-	stats.pbrTextures = writePbrLodTextures(materials.pbrSources(&plannedTextures), *in.assets, in.out, in.gpu, stats.threads);
+	const PbrLodTone pbrTone = in.pbrTone ? *in.pbrTone : detectPbrLodTone(*in.assets);
+	stats.pbrTextures = writePbrLodTextures(materials.pbrSources(&plannedTextures), *in.assets, in.out, in.gpu, stats.threads, pbrTone);
 	if (in.texGen)
-		stats.texGenTextures = writeTexGenTextures(materials.texGenTextures(&plannedTextures), *in.texGen, *in.assets, in.out, in.gpu);
+		stats.texGenTextures = writeTexGenTextures(materials.texGenTextures(&plannedTextures), *in.texGen, *in.assets, in.out, in.gpu, pbrTone);
 	writeFlatNormalTexture(in.out);
 	stats.textureSeconds = secondsSince(tPhase);
 
@@ -972,6 +986,14 @@ WorldLodStats buildWorldLod(const WorldLodInputs& in, const WorldLodConfig& cfg,
 		stats.dynamic = writeDynamicList(in.out, model, world->editorId, dynamicSel, cfg.rotation);
 	else
 		removeDynamicList(in.out, world->editorId);
+	// Conservative TVDT occlusion data read by the SKSE plugin's CheckVisibility hook.
+	if (in.terrain && TvdtLayout::of(in.settings)) {
+		stats.occlusion = writeWorldTvdt(in.out, model, in.worldId, *in.terrain, in.settings, in.lodModels, *in.assets, meshes, in.impostors, cfg.rotation, stats.threads);
+		if (stats.occlusion.written)
+			clearInputsMark();
+	} else {
+		removeTvdtFile(in.out, world->editorId);
+	}
 	stats.chunkSeconds = secondsSince(t) - stats.textureSeconds - stats.atlasSeconds;
 	stats.totalSeconds = secondsSince(tStart);
 	return stats;

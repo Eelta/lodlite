@@ -1,6 +1,6 @@
 # EasyLod - lodlite
 
-Zero-plugin, incremental distant LOD builder and SKSE runtime for **Skyrim Special Edition (AE 1.6.1170)** + **Mod Organizer 2**, by **Mentally0Unstable**.
+Local v0.7.0-alpha integration for **Skyrim SE 1.5.97** + **MO2 2.4.4**, based on lodlite by **Mentally0Unstable**. The original upstream instructions below describe other runtimes; for this build use [SE-1597.md](SE-1597.md).
 
 > **Skyrim SE 1.5.97 / MO2 2.4.4 fork:** the offline builder (`lodlite_cli.exe`), the MO2 plugin
 > (PyQt5 / MO2 2.4.4) and the SKSE runtime (CommonLibSSE-NG, SE-only 1.5.97 build with load-time

@@ -126,7 +126,7 @@ std::optional<LodModelChoice> chooseLodModel(const world::BaseObject& base, int 
 			byName = LodModelChoice{*p, "file name"};
 		else
 			for (const auto& earlier : base.earlierModels)
-				if (auto e = lodModels->find(earlier, levelIdx, assets)) {
+				if (auto e = lodModels->find(earlier, levelIdx, assets); e && lodModels->fitsEarlier(base.model, earlier, *e, assets)) {
 					byName = LodModelChoice{*e, "file name (earlier model)"};
 					break;
 				}
@@ -137,11 +137,13 @@ std::optional<LodModelChoice> chooseLodModel(const world::BaseObject& base, int 
 	// and a finer level than the numbered files fill in (mountains: level 0 model at LOD4,
 	// where the numbered files start at _lod_1). A family that differs is an assignment for a
 	// model the record no longer uses: the file-name match wins.
-	if (!mnam.empty() && (!byName || lodFamily(mnam) == lodFamily(byName->path)) && assets.stamp(meshesPath(mnam)))
+	const bool mnamFits = mnam.empty() || base.earlierModels.empty() || !lodModels ||
+		lodModels->fitsEarlier(base.model, base.earlierModels.front(), mnam, assets);
+	if (!mnam.empty() && mnamFits && (!byName || lodFamily(mnam) == lodFamily(byName->path)) && assets.stamp(meshesPath(mnam)))
 		return LodModelChoice{mnam, "MNAM"};
 	if (byName)
 		return byName;
-	if (!mnam.empty())
+	if (!mnam.empty() && mnamFits)
 		return LodModelChoice{mnam, "MNAM"};
 	return std::nullopt;
 }
@@ -464,6 +466,12 @@ float MeshCache::size(const std::string& path)
 	return std::sqrt((hi[0] - lo[0]) * (hi[0] - lo[0]) + (hi[1] - lo[1]) * (hi[1] - lo[1]) + (hi[2] - lo[2]) * (hi[2] - lo[2]));
 }
 
+std::pair<std::array<float, 3>, std::array<float, 3>> MeshCache::boundsOf(const std::string& path)
+{
+	const auto b = bounds(path);
+	return {b.lo, b.hi};
+}
+
 float MeshCache::reach(const std::string& path)
 {
 	const auto [lo, hi] = bounds(path);
@@ -511,7 +519,24 @@ std::optional<LodModelChoice> refLodModel(const world::BaseObject& base, float s
 	const vfs::AssetSource& assets, MeshCache& meshes, const AutoLodConfig* autoLod)
 {
 	const int li = lodLevelIndex(level);
+	// Cabbage: water-surface leaf decals turn into solid sheets when auto-simplified.
+	// Do not export these planes to BTO or the generated child-world stand-ins.
+	const auto localModel = lower(base.model);
+	if (localModel.starts_with("themilkdrinker\\tmdriftleaves\\rtleaves"))
+		return std::nullopt;
 	auto choice = chooseLodModel(base, li, lodModels, assets);
+	// Five exact WardenWood aliases that only have a CRC-named hybrid in CurrentProfile.
+	// Respect normal model selection, and leave L8+ and other profiles' fallbacks intact.
+	if (!choice && level == 4 && base.kind == world::BaseKind::Tree && localModel.starts_with("landscape\\trees\\treeaspen")) {
+		static constexpr std::pair<const char*, const char*> aliases[] = {
+			{"treeaspen01", "09cc2473"}, {"treeaspen02", "bb9953a6"}, {"treeaspen03", "c5d9ff85"},
+			{"treeaspen05", "82efd57e"}, {"treeaspen06", "a5311563"}};
+		for (auto [stem, crc] : aliases) {
+			if (localModel != std::format("landscape\\trees\\{}.nif", stem)) continue;
+			auto path = std::format("meshes\\dyndolod\\lod\\trees\\currentprofile\\{}_{}passthru_lod.nif", stem, crc);
+			if (assets.stamp(path) && meshes.get(path)) return LodModelChoice{path, "CurrentProfile 3D"};
+		}
+	}
 	if (!choice) {
 		// Only objects no mod gives any LOD model: a set that stops at a level was cut there on purpose.
 		if (autoLod && autoLod->enabled && autoLodCandidate(base)) {
@@ -551,15 +576,24 @@ ParentTwins::ParentTwins(const world::WorldModel& model, const world::Worldspace
 std::string ParentTwins::modelOf(const world::Placement* p) const
 {
 	auto b = model_.bases.find(p->base);
-	return b == model_.bases.end() ? std::string() : lower(b->second.model);
+	if (b == model_.bases.end()) return {};
+	auto path = lower(b->second.model);
+	// Only these paired Riften buildings have different City and exterior model paths.
+	if (path == "architecture\\riften\\rtfishery01city.nif" || path == "architecture\\riften\\rtmeadery02city.nif" ||
+		path == "architecture\\riften\\rtplayerhouse01city.nif" || path == "architecture\\riften\\rtblacksmith01city.nif")
+		path.erase(path.size() - 8, 4);
+	return path;
 }
 
 bool ParentTwins::contains(const world::Placement* p) const
 {
-	auto [lo, hi] = parentByModel_.equal_range(modelOf(p));
+	const auto key = modelOf(p);
+	const bool riftPair = key == "architecture\\riften\\rtmjollandtroutpurse01.nif" ||
+		key == "architecture\\riften\\rtblacksmith01.nif";
+	auto [lo, hi] = parentByModel_.equal_range(key);
 	for (auto it = lo; it != hi; ++it) {
 		const float dx = it->second->pos[0] - p->pos[0], dy = it->second->pos[1] - p->pos[1], dz = it->second->pos[2] - p->pos[2];
-		if (dx * dx + dy * dy + dz * dz < 64.0f)
+		if (dx * dx + dy * dy + dz * dz < (riftPair ? 100.0f : 64.0f))
 			return true;
 	}
 	return false;
@@ -592,6 +626,7 @@ std::optional<RefOutcome> classifyRef(const ChunkRequest& req, const ChunkRef& c
 	if (r->flags & esp::RecFlag::Deleted) o.kind = K::Deleted;
 	else if (r->startsDisabled) o.kind = K::Disabled;
 	else if (r->switchable) o.kind = K::Switchable;
+	else if (world == req.world && r->isFullLod()) o.kind = K::FullLod;
 	else if (req.dynamicRefs && req.dynamicRefs->contains(id)) o.kind = K::Dynamic;
 	else if (world != req.world && twins.contains(r)) o.kind = K::Duplicate;
 	else if (o.model.empty() && base.kind == world::BaseKind::Tree && !base.model.empty()) o.kind = K::Tree;
@@ -850,6 +885,7 @@ const char* outcomeName(RefOutcome::Kind k)
 	case K::Tree: return "tree (to tree LOD)";
 	case K::Disabled: return "initially disabled";
 	case K::Switchable: return "enable parent (state changes in game)";
+	case K::FullLod: return "is full LOD (always drawn by engine)";
 	case K::Dynamic: return "dynamic (animated or quest-switched)";
 	case K::Deleted: return "deleted";
 	case K::Duplicate: return "duplicate of a parent-world ref";

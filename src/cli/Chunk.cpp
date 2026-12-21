@@ -258,10 +258,11 @@ int chunk(const Args& a)
 		if (!gpu)
 			gpu = render::Gpu::create();  // BC7 on the CPU takes minutes per texture
 		std::println("writing PBR albedo LOD copies ({} sources)...", materials.pbrSources().size());
-		const auto pt = lod::writePbrLodTextures(materials.pbrSources(), assets, a.out, gpu.get(), 0);
+		const auto pbrTone = lod::detectPbrLodTone(assets);
+		const auto pt = lod::writePbrLodTextures(materials.pbrSources(), assets, a.out, gpu.get(), 0, pbrTone);
 		std::println("PBR albedo LOD copies: {} written, {} unchanged, {} failed", pt.written, pt.unchanged, pt.failed);
 		if (texGen) {
-			const auto tg = lod::writeTexGenTextures(materials.texGenTextures(), *texGen, assets, a.out, gpu.get());
+			const auto tg = lod::writeTexGenTextures(materials.texGenTextures(), *texGen, assets, a.out, gpu.get(), pbrTone);
 			std::println("stitched LOD textures: {} written, {} unchanged, {} failed{}", tg.written, tg.unchanged, tg.failed,
 				tg.failedPaths.empty() ? "" : ", e.g. " + tg.failedPaths.front());
 		}
