@@ -56,6 +56,45 @@ namespace {
 		return count - kept;
 	}
 
+	// SE 17817 loops over the whole N x N large-ref grid around the centre object and calls
+	// SE 17821 for every cell each round — including cells 17821 rejects with its early returns
+	// (already counted down, or no filtered large-ref list). SeCellEnterWouldProcess repeats
+	// those early-outs so the listener and the filtered-list edits only run for cells the
+	// engine is actually about to enter; every other call just forwards to the original.
+	// Constants are the SE 1.5.97 ones read by 17817/17821 themselves:
+	//   RVA 0x2F26B20  centre object pointer  (`mov rax,[rip+0x2CEBFFC]` at 17817+0x1D)
+	//   RVA 0x1DB5598  grid size (half = >>1) (`mov edi,[rip+0x1B7AA8A]` at 17817+0x8, `mov r9d,...` at 17821+0x59)
+	//   SE 13169 = `mov rax,[rcx+0x140]; ret` gives the centre's world; 17821 returns when
+	//   `[world+0xA0] & 0x40` or when the grid bounds / countdown-exists / no-filtered-list tests fail.
+	constexpr std::uint64_t kCentrePtrRva = 0x2F26B20;
+	constexpr std::uint64_t kGridSizeRva = 0x1DB5598;
+
+	bool CellEnterWouldProcess(RE::BGSLargeRefData* a_data, std::int32_t a_x, std::int32_t a_y)
+	{
+		auto* worldBytes = reinterpret_cast<std::byte*>(WorldOf(a_data));
+		const auto* module = reinterpret_cast<const std::byte*>(REL::Module::get().base());
+		const auto* centre = *reinterpret_cast<const std::byte* const*>(module + kCentrePtrRva);
+		if (!centre || *reinterpret_cast<const std::byte* const*>(centre + 0x140) != worldBytes)
+			return false;  // not the world the engine is updating its large-ref grid for
+		if (*reinterpret_cast<const std::uint8_t*>(worldBytes + 0xA0) & 0x40)
+			return false;  // 17821+0xAC: world flag tested after the centre's world is resolved
+		const std::int32_t limit = *reinterpret_cast<const std::int32_t*>(module + kGridSizeRva) >> 1;
+		const std::int32_t dx = a_x - *reinterpret_cast<const std::int32_t*>(centre + 0xB0);
+		const std::int32_t dy = a_y - *reinterpret_cast<const std::int32_t*>(centre + 0xB4);
+		if ((dx < 0 ? -dx : dx) > limit || (dy < 0 ? -dy : dy) > limit)
+			return false;  // 17821+0x89/+0x92: outside the large-ref grid
+		auto* base = reinterpret_cast<std::byte*>(a_data);
+		RE::BSSpinLockGuard guard(*reinterpret_cast<RE::BSSpinLock*>(base + kLockOffset));
+		const auto& countdowns = *reinterpret_cast<const Countdowns*>(base + kCountdownOffset);
+		if (countdowns.find(CellKey(a_x, a_y)) != countdowns.end())
+			return false;  // 17821+0x126/+0x171: countdown already exists -> unlock and return
+		const auto& lists = *reinterpret_cast<const CellLists*>(base + kFilteredOffset);
+		const auto it = lists.find(CellKey(a_x, a_y));
+		if (it == lists.end() || !it->second)
+			return false;  // 17821+0x164/...: no filtered large-ref list for this cell -> return
+		return true;
+	}
+
 	// SE 17821 (RVA 0x23B0D0, AE 18236): the cell-entered-grid handler. SE 17817+0x99 is the one
 	// call site that reaches it in 1.5.97 (AE had two callers, 18232+0x99 and 18234+0xE9; the
 	// second does not exist in 1.5.97 — SE 17817 is the whole enter loop, called from SE 17819).
@@ -63,6 +102,12 @@ namespace {
 	{
 		static void thunk(RE::BGSLargeRefData* a_data, std::int32_t a_x, std::int32_t a_y)
 		{
+			// 17817 calls 17821 for every cell of the grid each round; cells 17821 would reject
+			// must not reach the listener or have their filtered list edited.
+			if (!CellEnterWouldProcess(a_data, a_x, a_y)) {
+				func(a_data, a_x, a_y);
+				return;
+			}
 			const bool taken = s_listener && s_listener->CellEntering(WorldOf(a_data), a_x, a_y);
 			std::uint32_t dropped = 0;
 			auto* base = reinterpret_cast<std::byte*>(a_data);
