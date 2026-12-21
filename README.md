@@ -2,6 +2,9 @@
 
 Zero-plugin, incremental distant LOD builder and SKSE runtime for **Skyrim Special Edition (AE 1.6.1170)** + **Mod Organizer 2**, by **Mentally0Unstable**.
 
+> **Skyrim SE 1.5.97 / MO2 2.4.4 fork:** the offline builder (`lodlite_cli.exe`) and the MO2 plugin
+> (PyQt5 / MO2 2.4.4) also work on SE 1.5.97; the SKSE runtime is still AE-only. See [SE-1597.md](SE-1597.md).
+
 lodlite automatically builds object, tree, and terrain LOD directly from your active MO2 load order before the game launches — rebuilding only what changed (~2 seconds when nothing changed) — replacing the manual TexGen / DynDOLOD / xLODGen output workflow with **no generated `.esm`/`.esp` plugins**.
 
 ## Features
@@ -56,7 +59,7 @@ There are two files to install:
 
 ## Current Alpha Limitations
 
-- **Skyrim AE 1.6.1170 + MO2 only** (no SE 1.5.97, VR, or Vortex plugin yet).
+- **Skyrim AE 1.6.1170 runtime + MO2 only** (no SE 1.5.97, VR, or Vortex plugin yet). The offline builder and MO2 plugin are also built for SE 1.5.97 / MO2 2.4.4 in this fork — see [SE-1597.md](SE-1597.md); the SKSE runtime features remain 1.6.1170-only.
 - **Dynamic LOD animations** (e.g. spinning windmill sails at LOD distance) are still work-in-progress; quest-stage switching and night-glow LOD are active.
 - **Occlusion (`TVDT`)** is not injected yet (parked unless performance testing shows a need).
 - **City LOD sheets without `TexGen Output`:** Far city sheets beyond `MidRing` fall back to `DynDOLOD Resources SE` textures rather than 3D-rendered TexGen sheets.

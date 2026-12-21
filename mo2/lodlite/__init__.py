@@ -8,6 +8,11 @@ The build itself is lodlite_cli (next to this file): incremental, so a start wit
 about 1-2 seconds, and a changed load order rebuilds only the chunks whose inputs changed. It reads the
 load order itself (plugins, loose files, archives), with or without PGLite or any other patcher.
 Also registers a Tools menu entry ("lodlite: Update LOD") for manual incremental or forced rebuilds.
+
+Skyrim SE 1.5.97 build: the offline builder works on SE 1.5.97; the AE-only SKSE runtime (MidRing,
+dynamic LOD, city stand-ins) is not part of this port, so a missing lodlite.dll is the expected
+state. The onAboutToRun hook keeps the game launch even when the build fails or the runtime is
+absent; `warn_missing_runtime` (off by default here) re-enables the upstream preflight popup.
 """
 import subprocess
 import time
@@ -24,6 +29,25 @@ except ImportError:  # MO2 before 2.5
     from PyQt5.QtCore import QEventLoop, QProcess, Qt
     from PyQt5.QtGui import QIcon
     from PyQt5.QtWidgets import QApplication, QMessageBox, QProgressDialog
+
+# MO2 2.4.x ships PyQt5. Its scoped enum names (Qt.WindowModality.ApplicationModal and
+# friends) exist in newer sip builds, but older ones only expose the flat names. Resolve each
+# name once so the same code runs on PyQt5 and PyQt6.
+def _qtenum(owner, scope: str, member: str):
+    scoped = getattr(owner, scope, None)
+    if scoped is not None and hasattr(scoped, member):
+        return getattr(scoped, member)
+    return getattr(owner, member)
+
+
+_APPLICATION_MODAL = _qtenum(Qt, "WindowModality", "ApplicationModal")
+_MERGED_CHANNELS = _qtenum(QProcess, "ProcessChannelMode", "MergedChannels")
+_PROCESS_NOT_RUNNING = _qtenum(QProcess, "ProcessState", "NotRunning")
+_NORMAL_EXIT = _qtenum(QProcess, "ExitStatus", "NormalExit")
+_ACCEPT_ROLE = _qtenum(QMessageBox, "ButtonRole", "AcceptRole")
+_ACTION_ROLE = _qtenum(QMessageBox, "ButtonRole", "ActionRole")
+_BUTTON_CANCEL = _qtenum(QMessageBox, "StandardButton", "Cancel")
+_BUTTON_YES = _qtenum(QMessageBox, "StandardButton", "Yes")
 
 
 class Progress:
@@ -72,7 +96,7 @@ class Lodlite(mobase.IPluginTool):
         return "Mentally0Unstable"
 
     def description(self) -> str:
-        return "Updates lodlite's distant LOD from the load order before the game starts (and from the Tools menu)."
+        return "Updates lodlite's distant LOD from the load order before the game starts (and from the Tools menu). SE 1.5.97 / MO2 2.4.4 build."
 
     def version(self) -> mobase.VersionInfo:
         return mobase.VersionInfo(0, 6, 5, mobase.ReleaseType.ALPHA)
@@ -96,6 +120,11 @@ class Lodlite(mobase.IPluginTool):
                 "terrain_vertex_colors",
                 "Bake landscape vertex colors (LAND VCLR) into terrain LOD textures (disable if a mod or shader disables landscape vertex colors in game)",
                 True,
+            ),
+            mobase.PluginSetting(
+                "warn_missing_runtime",
+                "Warn before launch when SKSE\\Plugins\\lodlite.dll is missing. Off by default in the SE 1.5.97 build: the AE-only runtime is not ported, LOD build and launch work without it",
+                False,
             ),
         ]
 
@@ -129,9 +158,9 @@ class Lodlite(mobase.IPluginTool):
         box.setWindowTitle("lodlite")
         box.setText(f'Update distant LOD into "{mod}" for profile "{self._org.profileName()}"?')
         box.setInformativeText("Incremental checks only changed inputs (~1.5 s if unchanged). Force rechecks every chunk.")
-        btn_inc = box.addButton("Incremental Update", QMessageBox.ButtonRole.AcceptRole)
-        btn_force = box.addButton("Force Recheck (--force 1)", QMessageBox.ButtonRole.ActionRole)
-        box.addButton(QMessageBox.StandardButton.Cancel)
+        btn_inc = box.addButton("Incremental Update", _ACCEPT_ROLE)
+        btn_force = box.addButton("Force Recheck (--force 1)", _ACTION_ROLE)
+        box.addButton(_BUTTON_CANCEL)
         box.exec()
         clicked = box.clickedButton()
         if clicked not in (btn_inc, btn_force):
@@ -181,7 +210,7 @@ class Lodlite(mobase.IPluginTool):
         warnings: List[str] = []
 
         runtime_mod = str(self._setting("runtime_mod") or "").strip()
-        if not self._has_runtime_dll(runtime_mod):
+        if self._bool_setting("warn_missing_runtime", False) and not self._has_runtime_dll(runtime_mod):
             warnings.append(
                 "- Runtime SKSE plugin (SKSE\\Plugins\\lodlite.dll) is disabled or missing: mid-ring landmarks, "
                 "city stand-ins, and dynamic/animated LOD will not load in game."
@@ -278,14 +307,14 @@ class Lodlite(mobase.IPluginTool):
     def _build(self, cli: Path, args: List[str], out_dir: Path, log: Path, for_launch: bool) -> bool:
         dialog = QProgressDialog("Reading the load order...", "Skip" if for_launch else "Cancel", 0, 0, self._parent())
         dialog.setWindowTitle("lodlite: updating distant LOD")
-        dialog.setWindowModality(Qt.WindowModality.ApplicationModal)
+        dialog.setWindowModality(_APPLICATION_MODAL)
         dialog.setMinimumDuration(3000 if for_launch else 0)  # avoids flashing on a ~1.5-2.5 s up-to-date launch
         dialog.setMinimumWidth(560)
         progress = Progress()
         lines: List[str] = []
         pending = [b""]
         process = QProcess()
-        process.setProcessChannelMode(QProcess.ProcessChannelMode.MergedChannels)
+        process.setProcessChannelMode(_MERGED_CHANNELS)
         process.setWorkingDirectory(str(cli.parent))
         loop = QEventLoop()
 
@@ -312,14 +341,14 @@ class Lodlite(mobase.IPluginTool):
             dialog.close()
             QMessageBox.warning(self._parent(), "lodlite", f"LOD not updated: {cli} did not start ({process.errorString()}).")
             return True
-        if process.state() != QProcess.ProcessState.NotRunning:
+        if process.state() != _PROCESS_NOT_RUNNING:
             loop.exec()
         read()
         if pending[0]:
             lines.append(pending[0].decode("utf-8", "replace").rstrip())
         skipped = dialog.wasCanceled()
         dialog.close()
-        code = process.exitCode() if process.exitStatus() == QProcess.ExitStatus.NormalExit else -1
+        code = process.exitCode() if process.exitStatus() == _NORMAL_EXIT else -1
         elapsed = time.time() - started
         if skipped or code != 0:
             self._cleanup_tmp_files(out_dir)
@@ -338,7 +367,7 @@ class Lodlite(mobase.IPluginTool):
             if for_launch:
                 answer = QMessageBox.question(self._parent(), "lodlite",
                                               f"The LOD update failed (exit {code}).\n\n{tail}\n\nLog: {log}\n\nStart the game anyway?")
-                return answer == QMessageBox.StandardButton.Yes
+                return answer == _BUTTON_YES
             QMessageBox.warning(self._parent(), "lodlite", f"The LOD update failed (exit {code}).\n\n{tail}\n\nLog: {log}")
             return False
         if not for_launch:
