@@ -14,12 +14,12 @@
 
 namespace lodlite::lod {
 
-// 'sides' vertical planes through the trunk, spread over 180 degrees (each plane is seen
-// from both faces), plus an optional horizontal plane seen from above. Default: front + side,
-// the two crossed cards of TexGen / DynDOLOD. 4 sides + top (before bake version 5) showed the
-// union of four silhouettes plus a flat disc ("too fluffy") at 2.5x the triangles.
+// 'sides' vertical planes through the trunk, spread over 180 degrees (each plane is emitted
+// as back-to-back single-sided quads with real outward normals), plus an optional horizontal
+// plane seen from above. Default: 3 planes at 0 / 60 / 120 degrees (12 tris/tree) to avoid
+// edge-on flat cards while keeping 1 draw call and minimal overdraw.
 struct TreeViewSet {
-	int sides = 2;
+	int sides = 3;
 	bool top = false;
 };
 
@@ -28,16 +28,20 @@ std::vector<render::View> treeViews(const TreeViewSet& set);
 
 struct TreeBakeConfig {
 	TreeViewSet views;
-	// PBR albedo as LOD shows it: billboards sit in object LOD next to the converted textures.
+	// Unlit true albedo + gentle linear-space crown self-AO: real directional sun and sky
+	// lighting come dynamically from the game shader via the baked 3D normal map and
+	// orthonormal billboard tangent space.
 	render::BakeSettings image = [] {
 		render::BakeSettings s;
-		s.pbrAlbedoGamma = kPbrLodGamma;
+		// Convert linear PBR tree albedos with gamma 1.85 so they match full 3D PBR trees
+		// under both CS default (PBRLightingScale = 0.65 with LinearLighting off) and CS
+		// LinearLighting on (colorGamma ~1.8); non-PBR trees are unaffected.
+		s.pbrAlbedoGamma = 1.85f;
 		s.coverageThreshold = 0.5f;  // TexGen: MSAA, then alpha cut at 128
-		// The light below gives the crown its shape; CrownShade on top of it darkened narrow
-		// crown tops (pine: mean 34 vs TexGen's 48; without: 47.4, contrast 17.2 vs 15.7).
-		s.crownOcclusion = 0.0f;
-		s.lightAmbient = 0.6f;  // TexGen / PenguLOD billboard light
-		s.lightDirect = 1.35f;
+		s.crownOcclusion = 0.20f;
+		s.crownNormalBlend = 0.75f;
+		s.lightAmbient = 1.0f;
+		s.lightDirect = 0.0f;
 		return s;
 	}();
 };

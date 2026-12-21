@@ -10,14 +10,15 @@ namespace lodlite::lod {
 struct BillboardStyle {
 	std::string diffuse, normal;      // atlas paths as the game loads them (textures\\...)
 	uint32_t flags1 = 0x80000000;     // ZBuffer_Test
-	uint32_t flags2 = 0x06000031;     // as the engine-format tree billboards: ZBuffer_Write, Double_Sided, Vertex_Colors, ...
-	// Vertex colour (grey) per tree: brightness +- variance, picked from the tree's position.
-	// DynDOLOD: FlatLODWithNormalMapVertexColor 0.50, FlatLODColorVariance (0.45..0.55 in its
-	// output). The engine lights the cards as if they faced up, so a lit bake needs it.
-	float brightness = 0.5f, brightnessVariance = 0.05f;
-	// Lighting effects 1 / 2 for Soft_Lighting / Rim_Lighting (flags2); the mask (slot 2) is the
-	// atlas. Values from DynDOLOD's tree cards (before: nifly's defaults 0.3 / 2 and no mask).
-	float softLighting = 2.0f, rimPower = 1.0f;
+	// Single-sided back-to-back quads (no Double_Sided: Skyrim's LOD shader never flips TBN on
+	// backfaces), with Soft_Lighting for smooth foliage terminator wrap and no Rim_Lighting halo.
+	uint32_t flags2 = 0x02000021;     // ZBuffer_Write | Vertex_Colors | Soft_Lighting
+	// Vertex colour (grey) per tree: brightness +- variance, hashed from the tree's position,
+	// with subtle ground-contact AO on the bottom two vertices (bottomShade) so trees sit
+	// naturally on the terrain without tripping CS Skylighting's dark-vertexAO cave penalty.
+	float brightness = 0.85f, brightnessVariance = 0.07f, bottomShade = 0.85f;
+	// Lighting effects 1 / 2 for Soft_Lighting (slot 2 = tree atlas).
+	float softLighting = 0.8f, rimPower = 0.0f;
 };
 
 // Which tree references get LOD at all.

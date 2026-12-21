@@ -21,15 +21,15 @@ namespace lodlite::lod {
 namespace {
 	// Bump when the baked images change meaning (shader, resolve, layout): old cache files
 	// then no longer match any key.
-	constexpr uint64_t kBakeVersion = 5;  // 5: light from above baked in, front + side views; 4: skinned shapes in bind pose, inactive switch children left out; 2: Tree_Anim vertex alpha is sway, not opacity; 3: PBR albedo gamma
+	constexpr uint64_t kBakeVersion = 7;  // 7: fixed tangent-space normal map frame + 3D crown-envelope normal blend + 1.85 PBR gamma; 6: unlit albedo + linear crown AO, camera-Z-only normal flip, 3 views (60 deg); 5: light from above baked in, front + side views; 4: skinned shapes in bind pose, inactive switch children left out; 2: Tree_Anim vertex alpha is sway, not opacity; 3: PBR albedo gamma
 	constexpr uint32_t kMagic = 0x4C4C5449;  // "ITLL"
 
-	std::array<uint64_t, 13> bakeValues(const TreeBakeConfig& c)
+	std::array<uint64_t, 14> bakeValues(const TreeBakeConfig& c)
 	{
 		const auto& im = c.image;
 		return {kBakeVersion, uint64_t(c.views.sides), uint64_t(c.views.top), uint64_t(im.maxSize), uint64_t(im.supersample), uint64_t(im.padding),
 			uint64_t(im.dilatePasses), uint64_t(im.greenUp), uint64_t(im.pbrAlbedoGamma * 1000), uint64_t(im.coverageThreshold * 1000),
-			uint64_t(im.crownOcclusion * 1000), uint64_t(im.lightAmbient * 1000), uint64_t(im.lightDirect * 1000)};
+			uint64_t(im.crownOcclusion * 1000), uint64_t(im.crownNormalBlend * 1000), uint64_t(im.lightAmbient * 1000), uint64_t(im.lightDirect * 1000)};
 	}
 
 	std::filesystem::path memoPath(const std::filesystem::path& dir) { return dir / "textures.memo"; }

@@ -107,6 +107,11 @@ std::vector<nif::LodShape> childWorldGeometry(const std::vector<nif::LodShape>& 
 		s.name = src.name;
 		s.diffuse = src.diffuse;
 		s.normal = src.normal;
+		s.glow = src.glow;
+		s.softLighting = src.softLighting;
+		s.rimPower = src.rimPower;
+		s.clampMode = src.clampMode;
+		s.noSpecular = src.noSpecular;
 		s.flags1 = src.flags1;
 		s.flags2 = src.flags2;
 		for (size_t v = 0; v < keep.size(); ++v)

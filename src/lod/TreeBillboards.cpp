@@ -56,16 +56,23 @@ BillboardStats appendBillboards(std::vector<nif::LodShape>& shapes, const std::v
 			continue;
 		}
 		++st.trees;
-		const size_t quadCount = imp->views.size();
+		// Each side view emits back-to-back single-sided quads (front normal -dir, back normal +dir)
+		// so nifly's CalcTangentSpace produces an orthonormal TBN on both sides and Skyrim's LOD
+		// shader (which does not flip TBN on backfaces) reconstructs true 360-degree 3D normals.
+		size_t emittedQuads = 0;
+		for (const auto& v : imp->views)
+			emittedQuads += (v.view.dir[2] < -0.5f) ? 1 : 2;
 		size_t& slot = open[t.large];
-		if (slot == SIZE_MAX || !nif::shapeHasRoom(shapes[slot], quadCount * 4, quadCount * 2)) {
+		if (slot == SIZE_MAX || !nif::shapeHasRoom(shapes[slot], emittedQuads * 4, emittedQuads * 2)) {
 			nif::LodShape s;
 			s.name = "treepassthru";
 			s.diffuse = style.diffuse;
 			s.normal = style.normal;
-			s.glow = style.diffuse;  // soft / rim light mask: the atlas itself, as DynDOLOD
+			s.glow = style.diffuse;  // soft light mask: the atlas itself
 			s.softLighting = style.softLighting;
 			s.rimPower = style.rimPower;
+			s.clampMode = 0;         // CLAMP_S_CLAMP_T: no atlas edge wrap bleeding
+			s.noSpecular = true;
 			s.flags1 = style.flags1;
 			s.flags2 = style.flags2;
 			s.largeRef = t.large;
@@ -74,7 +81,7 @@ BillboardStats appendBillboards(std::vector<nif::LodShape>& shapes, const std::v
 		}
 		auto& s = shapes[slot];
 		const float grey = treeBrightness(t, style);
-		for (size_t vi = 0; vi < quadCount; ++vi) {
+		for (size_t vi = 0; vi < imp->views.size(); ++vi) {
 			const auto& v = imp->views[vi];
 			const AtlasRect* uv = atlas.rect(*imp, vi);
 			const bool top = v.view.dir[2] < -0.5f;
@@ -88,24 +95,39 @@ BillboardStats appendBillboards(std::vector<nif::LodShape>& shapes, const std::v
 				p = apply(t.rot, {p[0] * t.scale, p[1] * t.scale, p[2] * t.scale});
 				return std::array<float, 3>{p[0] + t.pos[0], p[1] + t.pos[1], p[2] + t.pos[2]};
 			};
-			const uint32_t b = static_cast<uint32_t>(s.positions.size());
 			const auto& r = v.rect;
-			s.positions.push_back(corner(r.left, r.bottom));
-			s.positions.push_back(corner(r.right, r.bottom));
-			s.positions.push_back(corner(r.right, r.top));
-			s.positions.push_back(corner(r.left, r.top));
-			s.uvs.push_back({uv->u0, uv->v1});
-			s.uvs.push_back({uv->u1, uv->v1});
-			s.uvs.push_back({uv->u1, uv->v0});
-			s.uvs.push_back({uv->u0, uv->v0});
-			for (int k = 0; k < 4; ++k) {
-				s.normals.push_back({0, 0, 1});  // as the engine-format billboards; lighting comes from the normal map
-				s.colors.push_back({grey, grey, grey, 1});
+			const std::array<std::array<float, 3>, 4> pts = {
+				corner(r.left, r.bottom), corner(r.right, r.bottom), corner(r.right, r.top), corner(r.left, r.top)};
+			const std::array<std::array<float, 2>, 4> uvs = {
+				std::array<float, 2>{uv->u0, uv->v1}, {uv->u1, uv->v1}, {uv->u1, uv->v0}, {uv->u0, uv->v0}};
+			auto emitQuad = [&](const std::array<float, 3>& normal, bool reverseWinding) {
+				const uint32_t b = static_cast<uint32_t>(s.positions.size());
+				for (int k = 0; k < 4; ++k) {
+					// Subtle ground-contact shading on bottom two vertices (k = 0, 1) of vertical views.
+					const float vc = (!top && k < 2) ? (grey * style.bottomShade) : grey;
+					s.positions.push_back(pts[k]);
+					s.uvs.push_back(uvs[k]);
+					s.normals.push_back(normal);
+					s.colors.push_back({vc, vc, vc, 1});
+				}
+				if (reverseWinding) {
+					s.triangles.push_back({b, b + 2, b + 1});
+					s.triangles.push_back({b + 2, b, b + 3});
+				} else {
+					s.triangles.push_back({b, b + 1, b + 2});
+					s.triangles.push_back({b + 2, b + 3, b});
+				}
+				s.segments.insert(s.segments.end(), 2, t.segment);
+				++st.quads;
+			};
+			// Camera looked along +v.dir, so front face points toward -v.dir (right x up = -dir).
+			const auto frontN = apply(t.rot, {-v.view.dir[0], -v.view.dir[1], -v.view.dir[2]});
+			emitQuad(frontN, false);
+			if (!top) {
+				// Opposite face of the same plane: same UVs keep dP/dU = +right and dP/dV = -up
+				// while flipping N to +v.dir, reconstructing true outward 3D normals on the back.
+				emitQuad({-frontN[0], -frontN[1], -frontN[2]}, true);
 			}
-			s.triangles.push_back({b, b + 1, b + 2});
-			s.triangles.push_back({b + 2, b + 3, b});
-			s.segments.insert(s.segments.end(), 2, t.segment);
-			++st.quads;
 		}
 	}
 	return st;
