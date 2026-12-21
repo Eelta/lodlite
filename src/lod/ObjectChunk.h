@@ -210,7 +210,7 @@ inline constexpr float kWaterClipDepth = 128.0f;
 
 // What happened to one reference in the chunk (for the build report).
 struct RefOutcome {
-	enum class Kind : uint8_t { Built, NoLodModel, MissingModel, Tree, Disabled, Switchable, Dynamic, Deleted, Duplicate, SmallClutter };
+	enum class Kind : uint8_t { Built, NoLodModel, MissingModel, Tree, Disabled, Switchable, FullLod, Dynamic, Deleted, Duplicate, SmallClutter };
 	uint32_t id = 0;
 	const world::Placement* ref = nullptr;
 	const world::BaseObject* base = nullptr;  // null for Deleted refs whose base is not a static

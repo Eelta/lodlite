@@ -126,7 +126,7 @@ std::optional<LodModelChoice> chooseLodModel(const world::BaseObject& base, int 
 			byName = LodModelChoice{*p, "file name"};
 		else
 			for (const auto& earlier : base.earlierModels)
-				if (auto e = lodModels->find(earlier, levelIdx, assets)) {
+				if (auto e = lodModels->find(earlier, levelIdx, assets); e && lodModels->fitsEarlier(base.model, earlier, *e, assets)) {
 					byName = LodModelChoice{*e, "file name (earlier model)"};
 					break;
 				}
@@ -137,11 +137,13 @@ std::optional<LodModelChoice> chooseLodModel(const world::BaseObject& base, int 
 	// and a finer level than the numbered files fill in (mountains: level 0 model at LOD4,
 	// where the numbered files start at _lod_1). A family that differs is an assignment for a
 	// model the record no longer uses: the file-name match wins.
-	if (!mnam.empty() && (!byName || lodFamily(mnam) == lodFamily(byName->path)) && assets.stamp(meshesPath(mnam)))
+	const bool mnamFits = mnam.empty() || base.earlierModels.empty() || !lodModels ||
+		lodModels->fitsEarlier(base.model, base.earlierModels.front(), mnam, assets);
+	if (!mnam.empty() && mnamFits && (!byName || lodFamily(mnam) == lodFamily(byName->path)) && assets.stamp(meshesPath(mnam)))
 		return LodModelChoice{mnam, "MNAM"};
 	if (byName)
 		return byName;
-	if (!mnam.empty())
+	if (!mnam.empty() && mnamFits)
 		return LodModelChoice{mnam, "MNAM"};
 	return std::nullopt;
 }
@@ -592,6 +594,7 @@ std::optional<RefOutcome> classifyRef(const ChunkRequest& req, const ChunkRef& c
 	if (r->flags & esp::RecFlag::Deleted) o.kind = K::Deleted;
 	else if (r->startsDisabled) o.kind = K::Disabled;
 	else if (r->switchable) o.kind = K::Switchable;
+	else if (world == req.world && r->isFullLod()) o.kind = K::FullLod;
 	else if (req.dynamicRefs && req.dynamicRefs->contains(id)) o.kind = K::Dynamic;
 	else if (world != req.world && twins.contains(r)) o.kind = K::Duplicate;
 	else if (o.model.empty() && base.kind == world::BaseKind::Tree && !base.model.empty()) o.kind = K::Tree;
@@ -850,6 +853,7 @@ const char* outcomeName(RefOutcome::Kind k)
 	case K::Tree: return "tree (to tree LOD)";
 	case K::Disabled: return "initially disabled";
 	case K::Switchable: return "enable parent (state changes in game)";
+	case K::FullLod: return "is full LOD (always drawn by engine)";
 	case K::Dynamic: return "dynamic (animated or quest-switched)";
 	case K::Deleted: return "deleted";
 	case K::Duplicate: return "duplicate of a parent-world ref";

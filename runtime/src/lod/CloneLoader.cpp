@@ -36,6 +36,9 @@ namespace lodlite::lod
 		struct CompletedJob
 		{
 			CloneResult result;
+			const RE::TESBoundObject* base = nullptr;
+			bool applyTextureSwaps = false;
+			std::function<bool()> isLive;
 			std::function<void(CloneResult)> onReady;
 		};
 
@@ -148,6 +151,8 @@ namespace lodlite::lod
 						done = std::move(ready_.front());
 						ready_.pop_front();
 					}
+					if (done.result.node && done.base && done.applyTextureSwaps && (!done.isLive || done.isLive()))
+						done.result.swappedShapes = ApplyTextureSwaps(*done.result.node, done.base);
 					if (done.onReady)
 						done.onReady(std::move(done.result));
 					++delivered;
@@ -181,8 +186,6 @@ namespace lodlite::lod
 					CloneResult res;
 					res.node = LoadCopy(job.req.model);
 					if (res.node && job.req.base) {
-						if (job.req.applyTextureSwaps)
-							res.swappedShapes = ApplyTextureSwaps(*res.node, job.req.base);
 						if (job.req.applyDirectionalMaterial) {
 							res.material = ApplyDirectionalMaterial(*res.node, job.req.base);
 							if ((res.material == DirectionalMaterial::kMultipass || res.material == DirectionalMaterial::kNoShape) &&
@@ -198,7 +201,7 @@ namespace lodlite::lod
 						continue;  // target vanished while loading: drop without bothering the main thread
 
 					std::lock_guard lock(mutex_);
-					ready_.push_back({ std::move(res), std::move(job.onReady) });
+					ready_.push_back({ std::move(res), job.req.base, job.req.applyTextureSwaps, std::move(job.req.isLive), std::move(job.onReady) });
 				}
 			}
 
@@ -266,6 +269,9 @@ namespace lodlite::lod
 		if (!swap || !swap->alternateTextures || swap->numAlternateTextures == 0)
 			return 0;
 
+		// Count geometries in the same preorder traversal as Skyrim's TESModelTextureSwap::Apply
+		// (1.6.1170 sub_1401E8A20) and pre-validate entries so a corrupt ESP with a null textureSet
+		// or a shader property with a null material cannot crash inside the engine function.
 		std::vector<RE::BSGeometry*> geoms;
 		RE::BSVisit::TraverseScenegraphGeometries(&a_copy, [&](RE::BSGeometry* a_geo) {
 			if (a_geo)
@@ -275,47 +281,31 @@ namespace lodlite::lod
 		if (geoms.empty())
 			return 0;
 
-		std::size_t swapped = 0;
+		std::size_t matched = 0;
 		for (std::uint32_t i = 0; i < swap->numAlternateTextures; ++i) {
 			const auto& alt = swap->alternateTextures[i];
-			if (!alt.textureSet || alt.name3D.empty())
+			if (alt.index3D == static_cast<std::uint32_t>(-1))
 				continue;
-
-			// Match by 3D index + name first (handles NIFs where several shapes share a name),
-			// then fall back to exact case-insensitive name match.
-			RE::BSGeometry* target = nullptr;
-			if (alt.index3D < geoms.size() && _stricmp(geoms[alt.index3D]->name.c_str(), alt.name3D.c_str()) == 0) {
-				target = geoms[alt.index3D];
-			} else {
-				for (auto* g : geoms) {
-					if (_stricmp(g->name.c_str(), alt.name3D.c_str()) == 0) {
-						target = g;
-						break;
-					}
-				}
+			if (!alt.textureSet)
+				return 0;  // sub_1401E8A20 calls BGSTextureSet::CreateBSShaderTextureSet without null-checking
+			if (alt.index3D < geoms.size()) {
+				auto* sp = geoms[alt.index3D]->GetGeometryRuntimeData().shaderProperty.get();
+				if (sp && (netimmerse_cast<RE::BSLightingShaderProperty*>(sp) || netimmerse_cast<RE::BSGrassShaderProperty*>(sp)) && !sp->material)
+					return 0;
+				++matched;
 			}
-			if (!target)
-				continue;
-
-			auto* shader = netimmerse_cast<RE::BSLightingShaderProperty*>(target->GetGeometryRuntimeData().shaderProperty.get());
-			if (!shader || !shader->material || shader->material->GetType() != RE::BSShaderMaterial::Type::kLighting)
-				continue;
-			auto* oldMat = static_cast<RE::BSLightingShaderMaterialBase*>(shader->material);
-			auto* created = oldMat->Create();
-			if (!created)
-				continue;
-			auto* newMat = static_cast<RE::BSLightingShaderMaterialBase*>(created);
-			newMat->CopyMembers(oldMat);
-			newMat->OnLoadTextureSet(0, alt.textureSet);
-			shader->SetMaterial(newMat, true);
-			if (shader->material != newMat) {
-				delete newMat;
-				continue;
-			}
-			shader->SetupGeometry(target);
-			++swapped;
 		}
-		return swapped;
+		if (matched == 0)
+			return 0;
+
+		// TESModelTextureSwap::Apply (1.6.1170 sub_1401E8140, REL::ID 14837):
+		// Calls BGSTextureSet::CreateBSShaderTextureSet (ID 21361), clones shared materials via
+		// SetMaterial(mat, true), assigns textureSet, calls ClearTextures() + LoadTextureSet(0)
+		// (ID 106510 — required for both vanilla OnLoadTextureSet and Community Shaders TruePBR),
+		// handles NullTextureSet culling (kAppCulled), and runs SetupGeometry + FinishSetupGeometry.
+		static REL::Relocation<void (*)(RE::TESModelTextureSwap*, RE::NiAVObject*)> apply{ REL::ID(14837) };
+		apply(swap, &a_copy);
+		return matched;
 	}
 
 	std::size_t StartCloneAnimations(RE::NiAVObject* a_root, bool a_stripParticles)

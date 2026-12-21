@@ -199,6 +199,7 @@ namespace {
 				in.terrain = &terrain;
 			in.texGen = texGen ? &*texGen : nullptr;
 			in.pbr = pbr.get();
+			in.pbrTone = lod::detectPbrLodTone(assets);
 			in.dynamicModels = &p.dynamicModels;
 			in.settings = settings.value_or(lod::LodSettings{});
 			auto st = lod::buildWorldLod(in, cfg, [](const std::string& s) { std::println("{}", s); });

@@ -52,6 +52,7 @@ struct WorldLodInputs {
 	const world::Terrain* terrain = nullptr;  // clips object triangles under the ground (null: none)
 	const TexGenRules* texGen = nullptr;      // LOD textures stitched from current textures (null: LOD models' own)
 	const PbrPatcher* pbr = nullptr;          // PGLite's TruePBR rules on full models (null: PGLite not active)
+	std::optional<PbrLodTone> pbrTone;        // pre-detected CS PBR tone (avoids tracking SettingsUser.json in world deps)
 	const DynamicModelIndex* dynamicModels = nullptr;  // dynamic / animated / night-glow LOD index (null: disabled)
 	LodSettings settings;                     // chunk grid origin and extent (LODSettings\\<world>.lod; default: cell 0,0, unbounded)
 };
