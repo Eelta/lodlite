@@ -139,15 +139,36 @@ namespace {
 	// SE 17822 (RVA 0x23B560, AE 18237): removes a cell from the large-ref grid. It takes the
 	// cell coordinates as 32-bit values (both SE callers `movsx edx, ax` / `movsx r8d, cx`) and its
 	// return value is ignored by both callers.
-	// Callers (SE): 17818+0x151 (iterates the countdown map, clears everything; AE 18233) and
-	// 17820+0x1D7 (iterates a FormID list of cells to leave; AE 18235).
+	// Callers (SE): 17818+0x151 (clear-all: copies the countdown map and removes every entry; AE
+	// 18233) and 17820+0x1D7 (grid-leave: walks countdown entries outside the grid and removes
+	// them, all with dl=1 or one per call with dl=0; AE 18235).
+	// SE 17822 itself early-returns without touching the countdown map when the centre's world is
+	// null or has `[world+0xA0]&0x40` (the same checks as 17821). Notify the listener only when a
+	// countdown entry existed before the call and is gone afterwards; otherwise the engine still
+	// holds the cell and MidRing must keep its models.
 	struct CellLeftGrid
 	{
 		static std::int64_t thunk(RE::BGSLargeRefData* a_data, std::int32_t a_x, std::int32_t a_y)
 		{
+			auto* base = reinterpret_cast<std::byte*>(a_data);
+			const auto key = CellKey(a_x, a_y);
+			bool had = false;
+			{
+				RE::BSSpinLockGuard guard(*reinterpret_cast<RE::BSSpinLock*>(base + kLockOffset));
+				const auto& countdowns = *reinterpret_cast<const Countdowns*>(base + kCountdownOffset);
+				had = countdowns.find(key) != countdowns.end();
+			}
 			const auto r = func(a_data, a_x, a_y);
-			if (s_listener)
-				s_listener->CellLeft(WorldOf(a_data), a_x, a_y);
+			if (had && s_listener) {
+				bool still = false;
+				{
+					RE::BSSpinLockGuard guard(*reinterpret_cast<RE::BSSpinLock*>(base + kLockOffset));
+					const auto& countdowns = *reinterpret_cast<const Countdowns*>(base + kCountdownOffset);
+					still = countdowns.find(key) != countdowns.end();
+				}
+				if (!still)
+					s_listener->CellLeft(WorldOf(a_data), a_x, a_y);
+			}
 			return r;
 		}
 
