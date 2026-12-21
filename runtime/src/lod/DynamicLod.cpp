@@ -269,10 +269,11 @@ namespace lodlite::lod
 			//   "lodlite dynamic" ->
 			//     slot 3: "lodlite dynamic static" (switchable/glow/water nodes)
 			//     slot 5: "lodlite dynamic anim"   (animated nodes)
-			// Skyrim's exterior cull dispatcher (1.6.1170 sub_14064BC20) treats every child of
-			// ObjectLODRoot at index >= 2 as a cell multi-bound container and skips child slots
-			// 0, 1, and 4 (and special-cases slots 2 and 6). Placing our sub-roots at slots 3 and 5
-			// (Skyrim's own exterior static/dynamic cell slots) ensures every child is enqueued.
+			// Skyrim's exterior cull dispatcher — SE 1.5.97 ID 35630, RVA 0x5B7C80 (1.6.1170
+			// sub_14064BC20 upstream) — treats every child of ObjectLODRoot at index >= 2 as a cell
+			// multi-bound container; `test ebp,0xFFFFFFFA` / `cmp ebp,5` skips slots 0, 1 and 4 and
+			// special-cases 2 and 6, while 3 and 5 are enqueued normally. Placing our sub-roots at
+			// slots 3 and 5 (Skyrim's own exterior static/dynamic cell slots) gets them culled.
 			bool EnsureRoots()
 			{
 				auto* tes = RE::TES::GetSingleton();

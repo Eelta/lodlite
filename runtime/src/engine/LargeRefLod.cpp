@@ -7,12 +7,19 @@ namespace lodlite::engine {
 
 namespace {
 
-	// BGSLargeRefData (TESWorldSpace + 0x250) in 1.6.1170, from the functions with Address
-	// Library IDs 18236 (cell entered the large-ref grid), 18221 (ref attached) and 18231 (cell ready?).
-	constexpr std::ptrdiff_t kFilteredOffset = 0x60;  // BSTHashMap<cell key, FormID*>: [count, ids...]
-	constexpr std::ptrdiff_t kLockOffset = 0x90;      // BSSpinLock guarding the maps
-	constexpr std::ptrdiff_t kCountdownOffset = 0xC8;  // BSTHashMap<cell key, CellCountdown>
-	constexpr std::ptrdiff_t kLargeRefDataOffset = 0x250;  // in TESWorldSpace
+	// Skyrim SE 1.5.97: BGSLargeRefData lives at TESWorldSpace + 0x250 — verified in SE 13278
+	// (+0x38A `add rcx,0x250` before calling SE 17819 with the large-ref data pointer) and via
+	// CommonLib's shared TESWorldSpace layout (`largeRefData // 250`).
+	//   +0x60  BSTHashMap<CellID, FormID*> filtered lists   (StandardParent scatter table)
+	//   +0x90  BSSpinLock                                    (SE 17815..17822 lock +0x90)
+	//   +0xC8  BSTHashMap<CellID, CellCountdown> countdowns  (SE 17821/17822/17832 use +0xD0 as
+	//          map+8; capacity +0xC, sentinel +0x18, entries +0x28 are at data +0xD4/+0xE0/+0xF0;
+	//          entry 24 bytes: key +0x00, value +0x04 (8 bytes), chain +0x10)
+	// AE 1.6.1170 used the same offsets (the +0xD0 pointer in SE is simply map+8).
+	constexpr std::ptrdiff_t kFilteredOffset = 0x60;
+	constexpr std::ptrdiff_t kLockOffset = 0x90;
+	constexpr std::ptrdiff_t kCountdownOffset = 0xC8;
+	constexpr std::ptrdiff_t kLargeRefDataOffset = 0x250;
 
 	struct CellCountdown
 	{
@@ -49,9 +56,9 @@ namespace {
 		return count - kept;
 	}
 
-	// sub_14028CDE0 starts the cell's countdown with one pending ref per list entry it cannot
-	// attach yet, 0 entries included; those never load, so the count never reaches the end and
-	// the cell's large-ref LOD stays drawn over the loaded full models.
+	// SE 17821 (RVA 0x23B0D0, AE 18236): the cell-entered-grid handler. SE 17817+0x99 is the one
+	// call site that reaches it in 1.5.97 (AE had two callers, 18232+0x99 and 18234+0xE9; the
+	// second does not exist in 1.5.97 — SE 17817 is the whole enter loop, called from SE 17819).
 	struct CellEnteredGrid
 	{
 		static void thunk(RE::BGSLargeRefData* a_data, std::int32_t a_x, std::int32_t a_y)
@@ -84,24 +91,25 @@ namespace {
 		static inline REL::Relocation<decltype(thunk)> func;
 	};
 
-	// sub_14028D1C0 (ID 18237) removes a cell's countdown when it leaves the large-ref grid; called
-	// from the grid update (ID 18235) and the clear-all (ID 18233, world change).
+	// SE 17822 (RVA 0x23B560, AE 18237): removes a cell from the large-ref grid. It takes the
+	// cell coordinates as 32-bit values (both SE callers `movsx edx, ax` / `movsx r8d, cx`) and its
+	// return value is ignored by both callers.
+	// Callers (SE): 17818+0x151 (iterates the countdown map, clears everything; AE 18233) and
+	// 17820+0x1D7 (iterates a FormID list of cells to leave; AE 18235).
 	struct CellLeftGrid
 	{
-		static std::int64_t thunk(RE::BGSLargeRefData* a_data, std::int16_t a_x, std::uint16_t a_y)
+		static std::int64_t thunk(RE::BGSLargeRefData* a_data, std::int32_t a_x, std::int32_t a_y)
 		{
 			const auto r = func(a_data, a_x, a_y);
 			if (s_listener)
-				s_listener->CellLeft(WorldOf(a_data), a_x, static_cast<std::int16_t>(a_y));
+				s_listener->CellLeft(WorldOf(a_data), a_x, a_y);
 			return r;
 		}
 
 		static inline REL::Relocation<decltype(thunk)> func;
 	};
 
-	// The engine re-runs a LOD node's segment update only when the node's level or fade state changes;
-	// a cell whose hide time merely expires is not revisited, so its large-ref LOD stays drawn until
-	// something else touches the node. Each cell's update is run once after its time passes.
+	// The engine ticks each terrain manager's quadtree; RefreshExpired is run from that tick.
 	constexpr std::uint32_t kCheckMs = 250;
 
 	// Per terrain manager (each has its own quadtree): main thread only (terrain tick).
@@ -156,19 +164,37 @@ namespace {
 
 void InstallLargeRefLodFix(LargeRefListener* a_listener)
 {
-	// The two callers of sub_14028CDE0 (ID 18236): sub_14028C6A0 (ID 18232) and sub_14028CA20 (ID 18234);
-	// the terrain tick (engine/TerrainLod);
-	// the two callers of sub_14028D1C0 (ID 18237): ID 18233 +0x201 and ID 18235 +0x1F6.
-	if (!HookCall<CellEnteredGrid>(REL::ID(18232), 0x99, REL::ID(18236), "large ref LOD fix") ||
-		!HookCall<CellEnteredGrid>(REL::ID(18234), 0xE9, REL::ID(18236), "large ref LOD fix") || !InstallTerrainTick())
+	// SE 1.5.97 hook sites, all verified at load (RVA + call rel32 + callee prologue):
+	//   cell enters large-ref grid : SE 17817 (enter loop) +0x99 -> SE 17821 (handler)
+	//   cell leaves large-ref grid : SE 17818 +0x151 -> SE 17822, SE 17820 +0x1D7 -> SE 17822
+	//   terrain round-robin tick   : installed by InstallTerrainTick (SE 31017+0x26D -> 31041)
+	constexpr HookSpec kEnterSpec{
+		.callerRva = 0x23AB00,
+		.targetRva = 0x23B0D0,
+		.siteRva = 0x23AB99,
+		.targetBytes = "\x48\x89\x4C\x24\x08\x55\x53\x56\x57\x41\x54\x41"sv,
+	};
+	if (!HookCall<CellEnteredGrid>(REL::ID(17817), 0x99, REL::ID(17821), "large ref LOD fix", kEnterSpec) || !InstallTerrainTick())
 		return;
 	AddTerrainTick(RefreshExpired);
 	logger::info("large ref LOD fix installed");
 	if (!a_listener)
 		return;
-	if (!HookCall<CellLeftGrid>(REL::ID(18233), 0x201, REL::ID(18237), "large ref grid") ||
-		!HookCall<CellLeftGrid>(REL::ID(18235), 0x1F6, REL::ID(18237), "large ref grid")) {
-		logger::error("large ref grid: cell-left hook not installed, no listener");
+	constexpr HookSpec kLeftSpecA{
+		.callerRva = 0x23ABE0,
+		.targetRva = 0x23B560,
+		.siteRva = 0x23AD31,
+		.targetBytes = "\x48\x8B\xC4\x55\x41\x54\x41\x55\x41\x56\x41\x57"sv,
+	};
+	constexpr HookSpec kLeftSpecB{
+		.callerRva = 0x23AE70,
+		.targetRva = 0x23B560,
+		.siteRva = 0x23B047,
+		.targetBytes = "\x48\x8B\xC4\x55\x41\x54\x41\x55\x41\x56\x41\x57"sv,
+	};
+	if (!HookCall<CellLeftGrid>(REL::ID(17818), 0x151, REL::ID(17822), "large ref grid", kLeftSpecA) ||
+		!HookCall<CellLeftGrid>(REL::ID(17820), 0x1D7, REL::ID(17822), "large ref grid", kLeftSpecB)) {
+		logger::error("large ref grid: cell-left hook(s) not installed, no listener");
 		return;
 	}
 	s_listener = a_listener;

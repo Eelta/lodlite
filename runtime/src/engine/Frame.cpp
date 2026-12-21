@@ -13,7 +13,12 @@ namespace {
 	std::mutex s_tasksMutex;
 	std::vector<std::function<void()>> s_tasks;
 
-	// Main::Update (ID 36564) +0xC26: a call (to ID 21873) after the frame was rendered.
+	// Skyrim SE 1.5.97: Main::Update (SE ID 35565, RVA 0x5B2FF0) +0x743 calls SE ID 21400
+	// (RVA 0x2E6380): a 0x40-byte TLS-reset helper with no arguments and no return value, the
+	// last independent call before the function's epilogue. The AE code hooks +0xC26 inside the
+	// same tail; Community Shaders 2.0.8 maps that AE site to SE +0x748 (a call to a `ret 0` stub)
+	// and hooks it itself. +0x743 is one instruction earlier and is not shared with CS, so this
+	// port uses it and keeps the strict pristine-site check (no chaining on unknown targets).
 	struct FramePoint
 	{
 		static void thunk()
@@ -36,7 +41,14 @@ namespace {
 
 bool InstallFrameHook()
 {
-	return HookCall<FramePoint>(REL::ID(36564), 0xC26, REL::ID(21873), "frame hook");
+	// SE bytes: E8 48 2C D3 FF at RVA 0x5B3733; callee prologue resets TLS offsets 0x638/0x610/0x630.
+	constexpr HookSpec kSpec{
+		.callerRva = 0x5B2FF0,
+		.targetRva = 0x2E6380,
+		.siteRva = 0x5B3733,
+		.targetBytes = "\x8B\x0D\x82\x10\x1B\x03\x65\x48\x8B\x04\x25\x58\x00\x00\x00"sv,
+	};
+	return HookCall<FramePoint>(REL::ID(35565), 0x743, REL::ID(21400), "frame hook", kSpec);
 }
 
 void AddFrameCallback(std::function<void()> a_callback)

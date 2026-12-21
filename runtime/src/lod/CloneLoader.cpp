@@ -53,7 +53,8 @@ namespace lodlite::lod
 				return nullptr;
 			if (auto* fade = root->AsFadeNode()) {
 				fade->GetFlags().set(RE::NiAVObject::Flag::kIgnoreFade);
-				fade->GetFadeAmount() = 1.0f;
+				// CommonLibSSE-NG (9.2.0 / 12.2.0) has no BSFadeNode::GetFadeAmount(); the engine
+				// field the AE accessor named is the runtime data's currentFade, set here.
 				fade->GetRuntimeData().currentFade = 1.0f;
 			}
 			RE::BSVisit::TraverseScenegraphObjects(root.get(), [](RE::NiAVObject* o) {
@@ -344,8 +345,10 @@ namespace lodlite::lod
 			return n && _strnicmp(n, "PCloud", 6) == 0;
 		};
 
-		// Bit 18 (0x40000): BSGeometry::UpdatePropertiesControllers (1.6.1170 sub_140D37D50)
-		// gates shaderProperty/alphaProperty controller updates on this flag.
+		// Bit 18 (0x40000): SE 1.5.97 BSGeometry vtable slot 0x2C (RVA 0xC713D0) tests
+		// `[obj+0xF4] >> 0x12 & 1` before updating shaderProperty/alphaProperty controllers, the
+		// same gate the AE code read at sub_140D37D50 (the bit is also named kNoAnimSyncZ in the
+		// shared flag table; the engine uses it for the property-controller update as well).
 		constexpr auto kHasPropertyControllers = static_cast<RE::NiAVObject::Flag>(1u << 18);
 
 		std::size_t activated = 0;
@@ -357,8 +360,9 @@ namespace lodlite::lod
 				return RE::BSVisit::BSVisitControl::kContinue;
 			}
 
-			// NiMultiTargetTransformController::Update (1.6.1170 sub_140D98C60) requires bit 1
-			// (kSelectiveUpdate) on every target node before writing animated transforms.
+			// NiMultiTargetTransformController::Update requires bit 1 (kSelectiveUpdate) on every
+			// target node before writing animated transforms: SE 1.5.97 vtable 286732 slot 0x27
+			// (RVA 0xCCD660) tests `[target+0xF4] >> 1 & 1` (1.6.1170 sub_140D98C60 upstream).
 			a_obj->GetFlags().set(
 				RE::NiAVObject::Flag::kSelectiveUpdate,
 				RE::NiAVObject::Flag::kSelectiveUpdateTransforms,

@@ -2,8 +2,9 @@
 
 Zero-plugin, incremental distant LOD builder and SKSE runtime for **Skyrim Special Edition (AE 1.6.1170)** + **Mod Organizer 2**, by **Mentally0Unstable**.
 
-> **Skyrim SE 1.5.97 / MO2 2.4.4 fork:** the offline builder (`lodlite_cli.exe`) and the MO2 plugin
-> (PyQt5 / MO2 2.4.4) also work on SE 1.5.97; the SKSE runtime is still AE-only. See [SE-1597.md](SE-1597.md).
+> **Skyrim SE 1.5.97 / MO2 2.4.4 fork:** the offline builder (`lodlite_cli.exe`), the MO2 plugin
+> (PyQt5 / MO2 2.4.4) and the SKSE runtime (CommonLibSSE-NG, SE-only 1.5.97 build with load-time
+> ABI checks) now target SE 1.5.97; the runtime is still awaiting in-game validation. See [SE-1597.md](SE-1597.md).
 
 lodlite automatically builds object, tree, and terrain LOD directly from your active MO2 load order before the game launches — rebuilding only what changed (~2 seconds when nothing changed) — replacing the manual TexGen / DynDOLOD / xLODGen output workflow with **no generated `.esm`/`.esp` plugins**.
 
@@ -23,10 +24,11 @@ lodlite automatically builds object, tree, and terrain LOD directly from your ac
 
 ## Requirements
 
-- **Skyrim Special Edition 1.6.1170 (AE)** — offsets are 1.6.1170-only.
-- **SKSE64** for 1.6.1170.
-- **Address Library for SKSE Plugins (AE)**.
-- **Mod Organizer 2** (MO2 2.5+).
+- **Skyrim Special Edition 1.5.97** for this fork's runtime build and plugin (SE build in `SE-1597.md`); upstream's
+  official alpha builds target **1.6.1170 (AE)** only — their offsets are 1.6.1170-only.
+- **SKSE64 2.0.20** for 1.5.97 (upstream: SKSE64 for 1.6.1170).
+- **Address Library for SKSE Plugins** for 1.5.97 (`version-1-5-97-0.bin`) for the SE runtime.
+- **Mod Organizer 2** 2.4.4 for this fork's plugin (upstream: MO2 2.5+).
 - **Recommended:** **LOD Refresh Bug Fix** (`SkyrimLODFixes.dll`) — fixes vanilla engine LOD manager cleanup on fast-travel/worldspace changes and a tree-LOD culling race crash.
 - **Recommended asset packs (keep enabled):** `DynDOLOD Resources SE` and any static `_lod` mesh packs your modlist uses (`Far Object LOD Improvement Project`, `ERM`, `Mountain LOD Helper`, etc.). These are input mesh libraries, not tool outputs.
 
@@ -59,7 +61,7 @@ There are two files to install:
 
 ## Current Alpha Limitations
 
-- **Skyrim AE 1.6.1170 runtime + MO2 only** (no SE 1.5.97, VR, or Vortex plugin yet). The offline builder and MO2 plugin are also built for SE 1.5.97 / MO2 2.4.4 in this fork — see [SE-1597.md](SE-1597.md); the SKSE runtime features remain 1.6.1170-only.
+- **Skyrim AE 1.6.1170 runtime + MO2 only** (no SE 1.5.97, VR, or Vortex plugin yet). This fork adds an SE 1.5.97 / MO2 2.4.4 port — offline builder, MO2 plugin and an SE-only 1.5.97 SKSE runtime (pending in-game validation) — see [SE-1597.md](SE-1597.md); upstream's official alpha builds remain AE 1.6.1170-only.
 - **Dynamic LOD animations** (e.g. spinning windmill sails at LOD distance) are still work-in-progress; quest-stage switching and night-glow LOD are active.
 - **Occlusion (`TVDT`)** is not injected yet (parked unless performance testing shows a need).
 - **City LOD sheets without `TexGen Output`:** Far city sheets beyond `MidRing` fall back to `DynDOLOD Resources SE` textures rather than 3D-rendered TexGen sheets.

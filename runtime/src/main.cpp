@@ -64,13 +64,18 @@ SKSEPluginInfo(
 	.Version = REL::Version{ LODLITE_VERSION_MAJOR, LODLITE_VERSION_MINOR, LODLITE_VERSION_PATCH, 0 },
 	.Name = "lodlite"sv,
 	.Author = "Mentally0Unstable"sv,
-	.RuntimeCompatibility = SKSE::PluginDeclaration::RuntimeCompatibility(SKSE::RUNTIME_SSE_1_6_1170))  // offsets and engine structs read in 1.6.1170 only
+	.RuntimeCompatibility = SKSE::PluginDeclaration::RuntimeCompatibility(SKSE::RUNTIME_SSE_1_5_97))  // SE 1.5.97 port: every hook/offset is the 1.5.97 one, verified at load
 
 SKSEPluginLoad(const SKSE::LoadInterface* a_skse)
 {
+	// Defence in depth: SKSE normally rejects this DLL on other runtimes through the version
+	// metadata above, but an older loader that ignores SKSEPlugin_Version must not let the
+	// 1.5.97-only engine hooks run against another executable or the editor.
+	if (!a_skse || a_skse->RuntimeVersion() != SKSE::RUNTIME_SSE_1_5_97 || a_skse->IsEditor())
+		return false;
 	SKSE::Init(a_skse);
-	SKSE::AllocTrampoline(256);
-	logger::info("lodlite {} loaded", LODLITE_VERSION);
+	SKSE::AllocTrampoline(512);
+	logger::info("lodlite {} loaded (Skyrim SE 1.5.97 build)", LODLITE_VERSION);
 	const bool midRingEnabled = readIniBool("MidRing", "bEnabled", true);
 	static bool s_standInsEnabled = true;
 	s_standInsEnabled = readIniBool("StandIns", "bEnabled", true);

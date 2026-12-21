@@ -1,20 +1,24 @@
 #include "engine/TerrainLod.h"
 
 #include "engine/CallHook.h"
+#include "RE/M/Misc.h"
 
 namespace lodlite::engine {
 
 namespace {
 
-	// Object LOD quadtree node: 80 bytes, four children in one block.
+	// Object LOD quadtree node, 80 bytes, four children in one block. Verified against Skyrim
+	// SE 1.5.97: SE 31063 recurses over `children = [node+0x30]` with `index * 0x50` and reads
+	// the level as `[node+0x40] >> 21 & 0x3FC`; SE 31062 reads cell X/Y at +0x48/+0x4A; SE 31060
+	// uses the block at +0x10 and its state at block+0xC.
 	struct LodNode
 	{
 		static std::uint32_t Level(const std::byte* a_node) { return (*reinterpret_cast<const std::uint32_t*>(a_node + 0x40) >> 21) & 0x3FC; }
 		static std::int32_t X(const std::byte* a_node) { return *reinterpret_cast<const std::int16_t*>(a_node + 0x48); }
 		static std::int32_t Y(const std::byte* a_node) { return *reinterpret_cast<const std::int16_t*>(a_node + 0x4A); }
 		static std::byte* Children(const std::byte* a_node) { return *reinterpret_cast<std::byte* const*>(a_node + 0x30); }
-		// The segment update's own guard (ID 31847): the node's object LOD block (+0x10) is there and its
-		// state (+0xC, bits 28-30) is 3 or 4; otherwise the update does nothing.
+		// SE 31060 (the segment update): the node's object LOD block (+0x10) is there and its
+		// state (+0xC, bits 28-30) is 3 or 4; otherwise the update returns without doing anything.
 		static bool BlockLoaded(const std::byte* a_node)
 		{
 			const auto* block = *reinterpret_cast<const std::byte* const*>(a_node + 0x10);
@@ -47,7 +51,9 @@ namespace {
 	std::vector<TerrainTick> s_ticks;  // added at load
 	bool s_installed = false;
 
-	// The terrain manager's per-frame round-robin node update: a call to ID 31828 at ID 31802+0x2A1.
+	// SE 1.5.97: BGSTerrainManager::Update (SE ID 31017, RVA 0x4B2960) +0x26D calls SE ID 31041
+	// (RVA 0x4B3B90, 0x70 bytes) with (this, node, a3, a4, uint8 on the stack); the AE code hooks
+	// the same round-robin update at ID 31802+0x2A1 -> ID 31828. Verified at load.
 	struct RoundRobinUpdate
 	{
 		static void thunk(std::byte* a_manager, std::byte* a_node, void* a_3, void* a_4, std::uint8_t a_5)
@@ -64,8 +70,9 @@ namespace {
 
 std::uint32_t TickMs()
 {
-	static REL::Relocation<std::uint32_t*> tick{ REL::ID(410201) };
-	return *tick;
+	// The SE large-reference countdown uses the same counter (SE 523662, RVA 0x2F6B950, added to
+	// hideAtMs in SE 17821+0x3B9); CommonLib maps it for SE/AE as GetDurationOfApplicationRunTime.
+	return RE::GetDurationOfApplicationRunTime();
 }
 
 std::uint32_t CellKey(std::int32_t a_x, std::int32_t a_y)
@@ -75,9 +82,22 @@ std::uint32_t CellKey(std::int32_t a_x, std::int32_t a_y)
 
 bool InstallTerrainTick()
 {
-	if (!s_installed)
-		s_installed = HookCall<RoundRobinUpdate>(REL::ID(31802), 0x2A1, REL::ID(31828), "terrain tick");
-	return s_installed;
+	if (s_installed)
+		return true;
+	// SE 31060 (RVA 0x4B5220): the segment update the AE code calls as ID 31847. Its guard
+	// (`[node+0x10]->state & 0x70000000` in {0x30000000, 0x40000000}) and level shift match.
+	if (!VerifyFunction(REL::ID(31060), 0x4B5220, "\x48\x89\x4C\x24\x08\x55\x56\x41\x54\x48\x83\xEC"sv, "terrain segment update"))
+		return false;
+	constexpr HookSpec kSpec{
+		.callerRva = 0x4B2960,
+		.targetRva = 0x4B3B90,
+		.siteRva = 0x4B2BCD,
+		.targetBytes = "\x40\x53\x48\x83\xEC\x20\x80\x7C\x24\x50\x00\x49\x8B\xC1\x4D\x8B"sv,
+	};
+	if (!HookCall<RoundRobinUpdate>(REL::ID(31017), 0x26D, REL::ID(31041), "terrain tick", kSpec))
+		return false;
+	s_installed = true;
+	return true;
 }
 
 void AddTerrainTick(TerrainTick a_tick)
@@ -87,16 +107,18 @@ void AddTerrainTick(TerrainTick a_tick)
 
 RE::TESWorldSpace* TerrainWorld(std::byte* a_manager)
 {
+	// SE 31017 does `mov rax,[rcx+8]; test byte [rax+0xA0],0x40` (TESWorldSpace flags at +0xA0).
 	return *reinterpret_cast<RE::TESWorldSpace**>(a_manager + 0x8);
 }
 
 std::vector<bool> RefreshCellSegments(std::byte* a_manager, std::span<const std::uint32_t> a_cells)
 {
 	std::vector<bool> reached(a_cells.size(), false);
+	// SE 31017 passes `[this+0x10]` to the recursive quadtree walker SE 31063, so +0x10 is the root.
 	auto* root = *reinterpret_cast<std::byte**>(a_manager + 0x10);
-	if (!root || a_cells.empty())
+	if (!root || a_cells.empty() || !s_installed)
 		return reached;
-	static REL::Relocation<void (*)(std::byte*)> updateSegments{ REL::ID(31847) };
+	static REL::Relocation<void (*)(std::byte*)> updateSegments{ REL::ID(31060) };
 	std::vector<std::byte*> nodes;
 	for (std::size_t i = 0; i < a_cells.size(); ++i) {
 		const auto x = static_cast<std::int16_t>(a_cells[i] >> 16), y = static_cast<std::int16_t>(a_cells[i] & 0xFFFF);

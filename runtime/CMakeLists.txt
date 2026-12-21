@@ -1,15 +1,17 @@
 cmake_minimum_required(VERSION 3.24)
 project(lodlite VERSION 0.6.5 LANGUAGES CXX)
 
-# lodlite in game: engine fixes LOD depends on, stand-ins (and later the runtime LOD build). AE only, like LOD Probe.
+# lodlite in game: engine fixes LOD depends on, stand-ins (and later the runtime LOD build).
+# Skyrim SE 1.5.97 port (2026-12-21): engine addresses/offsets are the SE 1.5.97 ones, verified at
+# load in CallHook.h / TerrainLod.cpp / HavokThread.cpp. Earlier upstream builds were AE-only.
 set(CMAKE_CXX_STANDARD 23)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
 set(CMAKE_MSVC_RUNTIME_LIBRARY "MultiThreaded$<$<CONFIG:Debug>:Debug>DLL")
 set(CMAKE_INTERPROCEDURAL_OPTIMIZATION_RELEASE ON)
 set(CMAKE_EXPORT_COMPILE_COMMANDS ON)
 
-set(ENABLE_SKYRIM_SE OFF CACHE BOOL "" FORCE)
-set(ENABLE_SKYRIM_AE ON CACHE BOOL "" FORCE)
+set(ENABLE_SKYRIM_SE ON CACHE BOOL "" FORCE)
+set(ENABLE_SKYRIM_AE OFF CACHE BOOL "" FORCE)
 set(ENABLE_SKYRIM_VR OFF CACHE BOOL "" FORCE)
 set(BUILD_TESTS OFF CACHE BOOL "" FORCE)
 set(SKSE_SUPPORT_XBYAK ON CACHE BOOL "" FORCE)

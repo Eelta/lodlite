@@ -237,9 +237,10 @@ namespace lodlite::lod
 			}
 
 			// The node our copies hang under, below the object root (where loaded cells attach).
-			// Placed at child slot 3 (Skyrim's exterior cell static slot) because the exterior cull
-			// dispatcher (1.6.1170 sub_14064BC20) skips slots 0, 1, and 4 (and special-cases 2 and 6)
-			// of every ObjectLODRoot child at index >= 2.
+			// Placed at child slot 3 (Skyrim's exterior cell static slot): the exterior cull
+			// dispatcher — SE 1.5.97 ID 35630, RVA 0x5B7C80 (1.6.1170 sub_14064BC20 upstream) —
+			// tests the child slot with `test ebp,0xFFFFFFFA` / `cmp ebp,5` and skips slots 0, 1
+			// and 4, special-cases 2 and 6, and enqueues 3 and 5 normally.
 			RE::NiNode* Root()
 			{
 				// Wait until the player is in an exterior worldspace (after persistentCell has
