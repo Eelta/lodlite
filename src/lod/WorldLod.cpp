@@ -287,7 +287,7 @@ WorldLodKeyParts worldLodSharedKeyParts(const vfs::AssetSource& assets, const st
 		for (int l : cfg.levels)
 			h.add(l);
 		h.add(cfg.rotation.order).add(cfg.rotation.sign).add(cfg.treeRules.minHeight);
-		h.add(choices.trees ? treeBakeKey(*choices.trees) : uint64_t{0}).add(choices.clip).add(choices.standIns);
+		h.add(choices.trees ? treeBakeKey(*choices.trees) : uint64_t{0}).add(choices.trees ? kTreeBillboardVersion : uint32_t{0}).add(choices.clip).add(choices.standIns);
 		h.add(cfg.largeRefs).add(cfg.autoLod.key()).add(cfg.lodPickFit);
 		h.add(cfg.atlas.enabled).add(cfg.atlas.page).add(cfg.atlas.maxLodTile).add(cfg.atlas.maxFullTile).add(cfg.atlas.minTile);
 		h.add(choices.terrain != nullptr);
@@ -589,7 +589,7 @@ WorldLodStats buildWorldLod(const WorldLodInputs& in, const WorldLodConfig& cfg,
 		stats.atlasModels = used.size();
 		for (uint32_t width : {4096u, 8192u}) {
 			try {
-				atlas = TreeAtlas::pack(used, width, 8192);
+				atlas = TreeAtlas::pack(used, width, 8192, width == 8192u);
 				break;
 			} catch (const std::exception& e) {
 				say(std::format("tree atlas {} wide: {}", width, e.what()));
@@ -719,7 +719,7 @@ WorldLodStats buildWorldLod(const WorldLodInputs& in, const WorldLodConfig& cfg,
 			}
 		}
 		if (trees)
-			h.add(atlasHash);
+			h.add(atlasHash).add(kTreeBillboardVersion);
 		if (!clipCells.empty()) {
 			std::ranges::sort(clipCells);
 			const auto [dupFirst, dupLast] = std::ranges::unique(clipCells);
@@ -853,10 +853,12 @@ WorldLodStats buildWorldLod(const WorldLodInputs& in, const WorldLodConfig& cfg,
 			childShapes = childWorldGeometry(shapes, st, world, *parentStandIns);
 		j.result.trees = false;
 		if (atlas && in.impostors) {
-			j.trees = appendBillboards(shapes, st.trees, *in.impostors, *atlas, style, cfg.treeRules).trees;
+			const auto bbDetail = j.key.level == 4 ? BillboardDetail::Relief : BillboardDetail::Flat;
+			j.trees = appendBillboards(shapes, st.trees, *in.impostors, *atlas, style, cfg.treeRules, bbDetail).trees;
 			size_t standInTrees = 0;
 			if (standIns)
-				standInTrees = appendBillboards(childShapes, childWorldTrees(st, world, *parentStandIns), *in.impostors, *atlas, style, cfg.treeRules).trees;
+				standInTrees = appendBillboards(childShapes, childWorldTrees(st, world, *parentStandIns), *in.impostors, *atlas, style, cfg.treeRules,
+					BillboardDetail::Relief).trees;
 			j.result.trees = j.trees + standInTrees > 0;
 		}
 		if (standIns)

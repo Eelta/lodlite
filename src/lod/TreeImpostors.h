@@ -15,12 +15,11 @@
 namespace lodlite::lod {
 
 // 'sides' vertical planes through the trunk, spread over 180 degrees (each plane is emitted
-// as back-to-back single-sided quads with real outward normals), plus an optional horizontal
-// plane seen from above. Default: 3 planes at 0 / 60 / 120 degrees (12 tris/tree) to avoid
-// edge-on flat cards while keeping 1 draw call and minimal overdraw.
+// as back-to-back single-sided meshes with real outward normals), plus a top-down view used
+// for the LOD4 pitched conical crown cap. Default: 3 planes at 0 / 60 / 120 degrees + top.
 struct TreeViewSet {
 	int sides = 3;
-	bool top = false;
+	bool top = true;
 };
 
 // Side views first (camera looking along +Y turned by k*180/sides degrees), then top.
@@ -33,6 +32,7 @@ struct TreeBakeConfig {
 	// orthonormal billboard tangent space.
 	render::BakeSettings image = [] {
 		render::BakeSettings s;
+		s.maxSize = 384;
 		// Convert linear PBR tree albedos with gamma 1.85 so they match full 3D PBR trees
 		// under both CS default (PBRLightingScale = 0.65 with LinearLighting off) and CS
 		// LinearLighting on (colorGamma ~1.8); non-PBR trees are unaffected.

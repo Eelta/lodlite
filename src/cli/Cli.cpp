@@ -130,7 +130,7 @@ vfs::Mo2Instance openToWrite(const Args& a)
 lod::TreeBakeConfig treeBakeConfig(const Args& a)
 {
 	lod::TreeBakeConfig cfg;
-	cfg.image.maxSize = a.size ? static_cast<uint32_t>(a.size) : 256;
+	cfg.image.maxSize = a.size ? static_cast<uint32_t>(a.size) : 384;
 	return cfg;
 }
 
