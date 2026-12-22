@@ -350,9 +350,15 @@ namespace {
 				parts_ = std::make_unique<Parts>(a, files, &problems, assets, bake, pbr.get(), cfg.lodPickFit);  // cfg: the value the shared key hashed
 				std::println("world model: {} plugins in {:.1f} s; LOD models: {} static, {} dynamic, {} glow; ready after {:.1f} s", parts_->stats.plugins,
 					parts_->stats.seconds, parts_->lodModels.files(), parts_->dynamicModels.dynamicFiles(), parts_->dynamicModels.glowFiles(), secondsSince(t0));
-				if (parts_->bos.files)
-					std::println("BOS swaps: {} _SWAP.ini files ({} ref swaps, {} form swaps, {} transforms; {} randomized rules skipped)",
-						parts_->bos.files, parts_->bos.refSwaps, parts_->bos.formSwaps, parts_->bos.transforms, parts_->bos.skippedRandom);
+				if (parts_->bos.files) {
+					const std::string crossNote = parts_->bos.skippedCrossCell
+						? (parts_->bos.sampleCrossCell.empty()
+							? std::format("; {} cross-cell posA rules skipped", parts_->bos.skippedCrossCell)
+							: std::format("; {} cross-cell posA rules skipped (e.g. {})", parts_->bos.skippedCrossCell, parts_->bos.sampleCrossCell))
+						: std::string{};
+					std::println("BOS swaps: {} _SWAP.ini files ({} ref swaps, {} form swaps, {} transforms; {} randomized rules skipped{})",
+						parts_->bos.files, parts_->bos.refSwaps, parts_->bos.formSwaps, parts_->bos.transforms, parts_->bos.skippedRandom, crossNote);
+				}
 			}
 			return *parts_;
 		}
