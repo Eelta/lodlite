@@ -66,6 +66,7 @@ struct Args {
 	bool texGenDerive = true;           // world / chunk: rules fitted from shipped LOD textures that have none (TexGenDerivedRules)
 	bool terrainTiles = true;           // world: terrain LOD meshes and textures from LAND (lod/TerrainLod; 0: none, an earlier build's deleted)
 	bool terrainVertexColors = true;    // world / terraintile --textures: bake LAND vertex colors (VCLR) into terrain LOD diffuse textures
+	bool terrainOnly = false;           // world: only terrain LOD (meshes/textures/BTR/DDS); skip object/tree LOD, atlases and runtime lists
 	bool force = false;                 // world: build even when the inputs match the last complete build
 	bool terrain = false;               // refs: each ref of the area with the terrain height under it
 	bool autoLod = true;                // world / chunk: LOD models simplified from full models for objects that have none

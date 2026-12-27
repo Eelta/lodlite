@@ -120,6 +120,7 @@ struct WorldLodChoices {
 	const TerrainLodConfig* terrain = nullptr;  // null: no terrain LOD (TerrainLod)
 	std::optional<uint64_t> bosKey;             // precomputed content-hashed BOS key (nullopt: compute on demand)
 	std::optional<uint64_t> pluginsKey;         // precomputed LOD-relevant plugin key (nullopt: raw plugin stamps)
+	bool terrainOnly = false;                   // only terrain keys/rebuild checks; included in options only when true
 };
 // The plugins (name and stamp, load order; generated LOD plugins left out), LOD discovery
 // assets (archives, dyndolod\, lodsettings\, loose LOD NIFs/DDSs), BOS content hash, config
@@ -153,6 +154,7 @@ struct WorldRebuildCheck {
 	const std::vector<std::string>* bosChanged = nullptr;
 	const std::vector<std::string>* pluginsChanged = nullptr;
 	const std::string* sharedOutputsReason = nullptr;  // non-null: prechecked via sharedOutputsMissingReason()
+	bool terrainOnly = false;  // complete = terrainLodPresent only; no object outputs are expected
 };
 // Empty when the last complete build had this key, its recorded asset dependencies still match
 // (when assets is given), and its outputs are in place; otherwise a short human-readable reason.
@@ -167,8 +169,13 @@ void writeWorldLodDeps(const std::filesystem::path& out, std::string_view worldE
 std::string inputsPath(std::string_view worldEditorId);  // lodlite\<world>.inputs
 std::string depsPath(std::string_view worldEditorId);    // lodlite\<world>.deps
 
-// Deletes every output of a world (chunks, tree list, atlas pages, ring and stand-in lists,
-// manifest) from the output folder: for a world that no longer gets its LOD from lodlite.
+// Deletes a world's object/tree outputs (chunks, tree list, atlas pages, stand-ins, ring/dynamic/
+// occlusion lists and their caches), keeping its terrain LOD and terrain keys. Used when switching
+// a world to terrain-only mode and by removeWorldLod.
+size_t removeObjectLod(const std::filesystem::path& out, std::string_view worldEditorId);
+
+// Deletes every output of a world (object LOD plus terrain LOD): for a world that no longer gets
+// its LOD from lodlite.
 // Returns the number of files deleted.
 size_t removeWorldLod(const std::filesystem::path& out, std::string_view worldEditorId);
 

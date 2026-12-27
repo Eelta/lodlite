@@ -39,6 +39,21 @@ namespace {
 
 	using lod::PointIndex;
 
+	// True while any world still has an object LOD manifest in this output. Shared object-only
+	// caches (flat normal, PBR/tiling/TexGen manifests) are removed in terrain-only mode once the
+	// last such world has been converted.
+	bool hasObjectManifests(const fs::path& out)
+	{
+		std::error_code ec;
+		for (auto& e : fs::directory_iterator(out / "lodlite", ec)) {
+			if (!e.is_regular_file(ec))
+				continue;
+			if (lower(pathU8(e.path().filename())).ends_with(".objects.manifest"))
+				return true;
+		}
+		return false;
+	}
+
 	// Chunk files (level, x, y) of a world in an objects folder.
 	std::set<std::tuple<int, int, int>> chunkFiles(const fs::path& dir, const std::string& world)
 	{
@@ -143,9 +158,11 @@ namespace {
 			if (bosKey.cacheStale)
 				lod::saveBosHashes(a.out, bosKey.files);
 			pbrTone = lod::detectPbrLodTone(assets);
-			sharedOutputsReason = lod::sharedOutputsMissingReason(a.out, &assets, &pbrTone);
-			sharedKeyParts = lod::worldLodSharedKeyParts(assets, names, cfg,
-				{a.trees ? &bake : nullptr, a.clip, texGen ? &*texGen : nullptr, true, pbr.get(), a.terrainTiles ? &terrainCfg : nullptr, bosKey.key, pluginKey.key});
+			if (!a.terrainOnly)
+				sharedOutputsReason = lod::sharedOutputsMissingReason(a.out, &assets, &pbrTone);
+			lod::WorldLodChoices choices{a.trees ? &bake : nullptr, a.clip, texGen ? &*texGen : nullptr, true, pbr.get(), a.terrainTiles ? &terrainCfg : nullptr, bosKey.key, pluginKey.key};
+			choices.terrainOnly = a.terrainOnly;
+			sharedKeyParts = lod::worldLodSharedKeyParts(assets, names, cfg, choices);
 			sharedKey = lod::worldLodSharedKey(sharedKeyParts);
 			if (pbr)
 				std::println("PGLite TruePBR: on ({} configs in PBRNifPatcher)", pbr->configFiles());
@@ -203,7 +220,8 @@ namespace {
 				std::ranges::fill(reasons, a.force ? std::string("forced") : std::string("compare"));
 				return reasons;
 			}
-			const lod::WorldRebuildCheck check{&sharedKeyParts, &assets, pbr.get(), &bosKey.changedFiles, &pluginKey.changedPlugins, &sharedOutputsReason};
+			lod::WorldRebuildCheck check{&sharedKeyParts, &assets, pbr.get(), &bosKey.changedFiles, &pluginKey.changedPlugins, &sharedOutputsReason};
+			check.terrainOnly = a.terrainOnly;
 			parallelFor(list.size(), cfg.threads, [&](size_t i) {
 				reasons[i] = lod::worldLodRebuildReason(a.out, list[i], lod::worldLodInputsKey(sharedKey, list[i]), cfg.largeRefs, check);
 			});
@@ -219,6 +237,8 @@ namespace {
 				std::println("{}: up to date, same inputs as the last build (--force 1 builds anyway); {:.1f} s", world, secondsSince(tw));
 				return 0;
 			}
+			if (a.terrainOnly)
+				return buildTerrainOnly(world, reason, inputsKey);
 			builtAny_ = true;
 			auto& p = parts();
 			uint32_t worldId = 0;
@@ -288,7 +308,7 @@ namespace {
 		std::println("{}: chunks {:.1f} s on {} threads; buildWorldLod {:.1f} s; run total {:.1f} s", world, st.chunkSeconds, st.threads, st.totalSeconds,
 			secondsSince(t0));
 
-			buildTerrain(world, worldId, terrain, settings, tracker);
+			buildTerrain(world, worldId, terrain, settings, tracker, p.lo, p.model);
 			lod::writeWorldLodDeps(a.out, world, tracker.snapshot(), cfg.levels.size() < 3, pbr.get());
 			lod::markWorldLodCurrent(a.out, world, inputsKey, &sharedKeyParts);  // every output written: the next run with these inputs has nothing to do
 			std::println("stand-ins: {} models written this run, {} cells in {} ({}){}", st.standInCells, st.standInListCells, lod::standInListPath(world),
@@ -320,21 +340,63 @@ namespace {
 			return 0;
 		}
 
+		// Opt-in terrain-only build (--terrain-only 1). It shares the world's .inputs/.deps and the
+		// per-node lodlite\<world>.terrain keys with a normal build, but owns only the terrain LOD
+		// outputs: meshes\terrain\<world>\*.btr and textures\terrain\<world>\*.dds. Object/tree
+		// chunks, atlases, stand-ins, mid-ring, dynamic LOD and occlusion lists are not produced.
+		// A previous normal build's object outputs for this world are removed first, so toggling
+		// the option yields a true terrain-only output rather than leaving stale BTOs behind.
+		int buildTerrainOnly(const std::string& world, const std::string& reason, uint64_t inputsKey)
+		{
+			const auto tw = std::chrono::steady_clock::now();
+			builtAny_ = true;
+			auto& p = terrainParts();
+			uint32_t worldId = 0;
+			if (!p.model.findWorld(world, &worldId)) {
+				std::println("worldspace {} not found", world);
+				return 1;
+			}
+			std::println("--- {} ({}, terrain-only)", world, reason);
+			const auto settings = lod::readLodSettings(assets, world);
+			if (settings)
+				std::println("LOD tree: south-west cell {},{}, {} cells across, levels {}-{}", settings->swX, settings->swY, settings->stride, settings->minLevel, settings->maxLevel);
+			else
+				std::println("no {}: the engine draws no LOD for this world; chunks on the grid from cell 0,0", lod::lodSettingsPath(world));
+			const auto tt = std::chrono::steady_clock::now();
+			const auto terrain = world::Terrain::build(p.lo, worldId);
+			std::println("terrain: {} cells with heights ({:.1f} s)", terrain.cells(), secondsSince(tt));
+			vfs::TrackingAssetSource tracker(assets);
+			// Discard this world's outputs from an earlier normal build (objects, trees, atlases,
+			// stand-ins, lists and occlusion). Its terrain tiles and per-node keys are kept, so
+			// buildTerrain below reuses every tile whose inputs still match.
+			const fs::path objectsDir = a.out / "meshes" / "terrain" / vfs::normalizePath(world) / "objects";
+			std::error_code ec;
+			if (fs::exists(pathBelow(a.out, lod::manifestPath(world)), ec) || fs::exists(objectsDir, ec)) {
+				const size_t removed = lod::removeObjectLod(a.out, world);
+				std::println("terrain-only: removed {} files of the earlier object/tree build for {}", removed, world);
+			}
+			std::println("terrain-only: skipping object/tree LOD, atlases, stand-ins, mid ring, dynamic LOD and occlusion");
+			buildTerrain(world, worldId, terrain, settings, tracker, p.lo, p.model);
+			lod::writeWorldLodDeps(a.out, world, tracker.snapshot(), cfg.levels.size() < 3, pbr.get());
+			lod::markWorldLodCurrent(a.out, world, inputsKey, &sharedKeyParts);
+			std::println("{}: terrain-only complete {:.1f} s; run total {:.1f} s", world, secondsSince(tw), secondsSince(t0));
+			return 0;
+		}
+
 		// Terrain LOD (--terrain-tiles, default on) for a world the engine draws LOD for; off: an
 		// earlier build's files go, so the installed terrain LOD shows again.
 		void buildTerrain(const std::string& world, uint32_t worldId, const world::Terrain& terrain, const std::optional<lod::LodSettings>& settings,
-			const vfs::AssetSource& terrainAssets)
+			const vfs::AssetSource& terrainAssets, esp::LoadOrder& lo, world::WorldModel& model)
 		{
 			if (!a.terrainTiles || !settings) {
 				if (const size_t n = lod::removeTerrainLod(a.out, world))
 					std::println("terrain LOD: {} files of an earlier build deleted", n);
 				return;
 			}
-			auto& p = parts();
 			const auto tl = std::chrono::steady_clock::now();
-			const auto layers = world::TerrainLayers::build(p.lo, worldId);
+			const auto layers = world::TerrainLayers::build(lo, worldId);
 			const double layerSeconds = secondsSince(tl);
-			const auto st = lod::buildTerrainLod({terrain, layers, p.model, terrainAssets, *settings, world}, a.out, terrainCfg);
+			const auto st = lod::buildTerrainLod({terrain, layers, model, terrainAssets, *settings, world}, a.out, terrainCfg);
 			for (const auto& [level, ls] : st.levels)
 				std::println("terrain level {:2}: {} tiles: {} built, {} unchanged, {} removed; built: {} vertices", level, ls.nodes, ls.built, ls.unchanged, ls.removed, ls.vertices);
 			std::println("terrain LOD: {:.1f} s (layers {:.1f} s); {} texture levels decoded, {} landscape texture files unreadable; pixels built from LAND {}, installed tiles {}, default texture {}", layerSeconds + st.seconds, layerSeconds,
@@ -385,6 +447,29 @@ namespace {
 			}
 		};
 
+		// Terrain-only mode needs the load order and world model for LAND/LTEX resolution, but not
+		// LOD model indexes, dynamic/glow indexes, the GPU, or tree impostor baking.
+		struct TerrainParts {
+			esp::LoadOrder lo;
+			world::BuildStats stats;
+			world::WorldModel model;
+
+			TerrainParts(const std::vector<std::pair<std::string, fs::path>>& input, std::vector<std::string>* problems) :
+				lo(lod::loadInputOrder(input, problems)), model(world::build(lo, &stats))
+			{
+			}
+		};
+
+		TerrainParts& terrainParts()
+		{
+			if (!terrainParts_) {
+				terrainParts_ = std::make_unique<TerrainParts>(files, &problems);
+				std::println("terrain-only world model: {} plugins in {:.1f} s; ready after {:.1f} s", terrainParts_->stats.plugins,
+					terrainParts_->stats.seconds, secondsSince(t0));
+			}
+			return *terrainParts_;
+		}
+
 
 		Parts& parts()
 		{
@@ -431,6 +516,7 @@ namespace {
 		bool builtAny_ = false;
 		bool removedAny_ = false;
 		std::unique_ptr<Parts> parts_;
+		std::unique_ptr<TerrainParts> terrainParts_;
 	};
 
 }
@@ -459,6 +545,13 @@ int worldLod(const Args& a)
 	if (run.modifiedOutputs()) {
 		if (const auto un = lod::removeUnusedLodTextures(a.out); un.pbr || un.texGen || un.tiling)
 			std::println("LOD textures no chunk points at any more: {} PBR albedo copies, {} stitched textures, {} tiling copies removed", un.pbr, un.texGen, un.tiling);
+	}
+	if (a.terrainOnly && !hasObjectManifests(a.out)) {
+		std::error_code ec;
+		for (const char* rel : {"lodlite\\pbrlod.manifest", "lodlite\\tiling.manifest", "lodlite\\texgen.manifest", "textures\\lodlite\\flat_n.dds"}) {
+			if (fs::remove(pathBelow(a.out, rel), ec))
+				std::println("terrain-only: removed object-only shared file {}", rel);
+		}
 	}
 	run.printImpostorTotals();
 	run.printLodFitPicks();

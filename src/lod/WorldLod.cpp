@@ -351,6 +351,9 @@ WorldLodKeyParts worldLodSharedKeyParts(const vfs::AssetSource& assets, const st
 		h.add(cfg.largeRefs).add(cfg.autoLod.key()).add(cfg.lodPickFit);
 		h.add(cfg.atlas.enabled).add(cfg.atlas.page).add(cfg.atlas.maxLodTile).add(cfg.atlas.maxFullTile).add(cfg.atlas.minTile);
 		h.add(choices.terrain != nullptr);
+		// Opt-in modes extend the key only when enabled, so existing normal-build keys stay unchanged.
+		if (choices.terrainOnly)
+			h.str("terrain-only");
 		parts.options = h.h;
 	}
 	return parts;
@@ -385,7 +388,7 @@ UnusedLodTextures removeUnusedLodTextures(const fs::path& out)
 	return {removeUnusedPbrLodTextures(out, *used), removeUnusedTexGenTextures(out, *used), removeUnusedTilingLodTextures(out, *used)};
 }
 
-size_t removeWorldLod(const fs::path& out, std::string_view world)
+size_t removeObjectLod(const fs::path& out, std::string_view world)
 {
 	size_t n = 0;
 	std::error_code ec;
@@ -394,8 +397,10 @@ size_t removeWorldLod(const fs::path& out, std::string_view world)
 		n += r == static_cast<std::uintmax_t>(-1) ? 0 : static_cast<size_t>(r);
 	};
 	const std::string w = vfs::normalizePath(world);
-	n += removeTerrainLod(out, world);  // its textures are outside the folders removed whole
-	removeTree(std::format("meshes\\terrain\\{}", w));  // object chunks and the tree list: all ours in the output
+	// Keep meshes\terrain\<world>\*.btr and textures\terrain\<world>: remove only the object/tree
+	// subfolders lodlite owns. Everything else removed below is lodlite-generated.
+	removeTree(std::format("meshes\\terrain\\{}\\objects", w));
+	removeTree(std::format("meshes\\terrain\\{}\\trees", w));
 	removeTree(standInFolder(world));
 	for (const std::string& f : {manifestPath(world), inputsPath(world), depsPath(world), ringListPath(world), dynamicListPath(world), standInListPath(world), tvdtFilePath(world), objectAtlasStatePath(world), treeAtlasPath(world),
 			 treeAtlasPath(world).substr(0, treeAtlasPath(world).size() - 4) + "_n.dds"})
@@ -409,6 +414,11 @@ size_t removeWorldLod(const fs::path& out, std::string_view world)
 		}
 	}
 	return n;
+}
+
+size_t removeWorldLod(const fs::path& out, std::string_view world)
+{
+	return removeObjectLod(out, world) + removeTerrainLod(out, world);
 }
 
 std::string sharedOutputsMissingReason(const fs::path& out, const vfs::AssetSource* assets, const PbrLodTone* precomputedTone)
@@ -491,6 +501,13 @@ std::string worldLodRebuildReason(const fs::path& out, std::string_view world, u
 			if (!rec->pbrOrder || *rec->pbrOrder != nowOrder)
 				return "inputs changed: pbr mod order";
 		}
+	}
+	if (check.terrainOnly) {
+		// The terrain-only build owns just the terrain LOD. The per-node .terrain keys decide which
+		// tiles need rebuilding; this whole-world marker only makes a no-change launch cheap.
+		if (!terrainLodPresent(out, world))
+			return "missing terrain LOD files";
+		return {};
 	}
 	std::error_code ec;
 	const fs::path manifestFile = pathBelow(out, manifestPath(world));
