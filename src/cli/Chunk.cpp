@@ -206,7 +206,7 @@ int chunk(const Args& a)
 	}
 	else if (a.trees && !st.trees.empty()) {
 		gpu = render::Gpu::create();
-		lod::TreeImpostorCache cache(assets, *gpu, a.cache, treeBakeConfig(a), pbr.get());
+		lod::TreeImpostorCache cache(assets, *gpu, a.cache, treeBakeConfig(a, assets), pbr.get());
 		const lod::TreeLodRules rules;
 		const auto used = lod::billboardSet(st.trees, cache, rules);
 		std::set<std::string> models;

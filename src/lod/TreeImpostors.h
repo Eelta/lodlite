@@ -21,10 +21,11 @@ enum class TreeDetail { Near, Far };
 
 struct TreeBakeConfig {
 	TreeCloudSettings nearCards{8, 2}, farCards{4, 2};
+	float pbrVertexOcclusion = 1;  // ShadeSettings::pbrVertexOcclusion, as the user's game has it
 	float farResolution = 0.5f;  // of image.maxSize, which is the near pixels along the tree's largest side
-	// Unlit true albedo + gentle linear-space crown self-AO: real directional sun and sky
-	// lighting come dynamically from the game shader via the baked 3D normal map and
-	// orthonormal billboard tangent space.
+	// Unlit albedo + gentle linear-space crown self-AO: the sun and sky come from the game's shader
+	// through the baked normals. Both are then fitted to how the game lights the full tree
+	// (TreeLight): the crown normal is shaped per tree, and the colours are scaled.
 	render::BakeSettings image = [] {
 		render::BakeSettings s;
 		s.maxSize = 384;
