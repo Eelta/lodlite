@@ -33,6 +33,7 @@ struct TerrainLodConfig;
 struct WorldLodConfig {
 	AutoLodConfig autoLod;  // generated LOD models for objects that have none
 	std::vector<int> levels{4, 8, 16};
+	std::vector<int> pruneLevels;  // levels whose old chunks/manifest lines are deleted when not in `levels`
 	TreeLodRules treeRules;
 	unsigned threads = 0;  // 0: one per hardware thread
 	RotationConvention rotation;
@@ -71,7 +72,7 @@ struct LevelStats {
 struct WorldLodStats {
 	std::map<int, LevelStats> levels;
 	size_t treeModels = 0, atlasModels = 0;
-	uint32_t atlasWidth = 0, atlasHeight = 0;
+	uint32_t atlasPages = 0, atlasWidth = 0, atlasHeight = 0;
 	bool atlasWritten = false;
 	std::map<std::string, size_t> missingModels;  // LOD model files that could not be read -> refs
 	std::map<std::string, size_t> missingTextures;  // textures no mod or archive has -> parts naming them (ChunkStats)
@@ -94,7 +95,7 @@ struct WorldLodStats {
 
 // Data-relative locations of the outputs.
 std::string objectChunkPath(std::string_view worldEditorId, int level, int x, int y);
-std::string treeAtlasPath(std::string_view worldEditorId);
+std::string treeAtlasPath(std::string_view worldEditorId, uint32_t page = 0);
 std::string manifestPath(std::string_view worldEditorId);
 // meshes\terrain\<world>\trees\<World>.lst: the engine's tree-LOD type list (.btt tree LOD).
 // Tree LOD lives in the object chunks, so buildWorldLod writes an empty list (count 0)
@@ -118,6 +119,7 @@ struct WorldLodChoices {
 	const PbrPatcher* pbr = nullptr;
 	const TerrainLodConfig* terrain = nullptr;  // null: no terrain LOD (TerrainLod)
 	std::optional<uint64_t> bosKey;             // precomputed content-hashed BOS key (nullopt: compute on demand)
+	std::optional<uint64_t> pluginsKey;         // precomputed LOD-relevant plugin key (nullopt: raw plugin stamps)
 };
 // The plugins (name and stamp, load order; generated LOD plugins left out), LOD discovery
 // assets (archives, dyndolod\, lodsettings\, loose LOD NIFs/DDSs), BOS content hash, config
@@ -139,15 +141,29 @@ WorldLodKeyParts worldLodSharedKeyParts(const vfs::AssetSource& assets, const st
 uint64_t worldLodSharedKey(const WorldLodKeyParts& parts);
 uint64_t worldLodSharedKey(const vfs::AssetSource& assets, const std::vector<std::string>& plugins, const WorldLodConfig& cfg, const WorldLodChoices& choices);
 uint64_t worldLodInputsKey(uint64_t sharedKey, std::string_view worldEditorId);
+// Checks shared global output textures once per run (flat normal, PBR albedo copies, stitched
+// TexGen textures, tiling LOD textures); empty when all are present and current.
+std::string sharedOutputsMissingReason(const std::filesystem::path& out, const vfs::AssetSource* assets, const PbrLodTone* pbrTone = nullptr);
+// Optional precomputed context passed into worldLodRebuildReason so multi-world up-to-date
+// checks avoid repeating global manifest/stat scans per world.
+struct WorldRebuildCheck {
+	const WorldLodKeyParts* parts = nullptr;
+	const vfs::AssetSource* assets = nullptr;
+	const PbrPatcher* pbr = nullptr;
+	const std::vector<std::string>* bosChanged = nullptr;
+	const std::vector<std::string>* pluginsChanged = nullptr;
+	const std::string* sharedOutputsReason = nullptr;  // non-null: prechecked via sharedOutputsMissingReason()
+};
 // Empty when the last complete build had this key, its recorded asset dependencies still match
 // (when assets is given), and its outputs are in place; otherwise a short human-readable reason.
 std::string worldLodRebuildReason(const std::filesystem::path& out, std::string_view worldEditorId, uint64_t key, LargeRefMode largeRefs,
-	const WorldLodKeyParts* parts = nullptr, const vfs::AssetSource* assets = nullptr, const std::vector<std::string>* bosChanged = nullptr);
+	const WorldRebuildCheck& check = {});
 // The last complete build had this key and its outputs are in place: chunk files, atlas, PBR
 // and stitched texture copies.
 bool worldLodCurrent(const std::filesystem::path& out, std::string_view worldEditorId, uint64_t key, LargeRefMode largeRefs);
 void markWorldLodCurrent(const std::filesystem::path& out, std::string_view worldEditorId, uint64_t key, const WorldLodKeyParts* parts = nullptr);
-void writeWorldLodDeps(const std::filesystem::path& out, std::string_view worldEditorId, const std::vector<vfs::AssetDep>& deps, bool mergeExisting = false);
+void writeWorldLodDeps(const std::filesystem::path& out, std::string_view worldEditorId, const std::vector<vfs::AssetDep>& deps, bool mergeExisting = false,
+	const PbrPatcher* pbr = nullptr);
 std::string inputsPath(std::string_view worldEditorId);  // lodlite\<world>.inputs
 std::string depsPath(std::string_view worldEditorId);    // lodlite\<world>.deps
 

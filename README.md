@@ -1,6 +1,6 @@
 # EasyLod - lodlite
 
-Local v0.7.2-alpha integration for **Skyrim SE 1.5.97** + **MO2 2.4.4**, based on lodlite by **Mentally0Unstable** (upstream `622de2a`, tag `v0.7.2-alpha`). The original upstream instructions below describe other runtimes; for this build use [SE-1597.md](SE-1597.md).
+Local v0.8.0-alpha integration for **Skyrim SE 1.5.97** + **MO2 2.4.4**, based on lodlite by **Mentally0Unstable** (upstream `d90c918`, tag `v0.8.0-alpha`; merges v0.7.3 through v0.8.0-alpha into the SE fork). The original upstream instructions below describe other runtimes; for this build use [SE-1597.md](SE-1597.md).
 
 > **Skyrim SE 1.5.97 / MO2 2.4.4 fork:** the offline builder (`lodlite_cli.exe`), the MO2 plugin
 > (PyQt5 / MO2 2.4.4) and the SKSE runtime (CommonLibSSE-NG, SE-only 1.5.97 build with load-time
@@ -13,7 +13,7 @@ lodlite automatically builds object, tree, and terrain LOD directly from your ac
 - **One-button incremental LOD in MO2:** Runs automatically before `skse64_loader.exe` / `SkyrimSE.exe` starts (or on demand from MO2's Tools menu → `lodlite: Update LOD`). Rebuilds only chunks/tiles whose plugins, meshes, textures, or BOS swaps changed.
 - **Zero generated plugins:** No `DynDOLOD.esm`, `DynDOLOD.esp`, or `Occlusion.esp`. Safe to enable, disable, or update mid-playthrough without affecting save plugin order.
 - **Object LOD + AutoLod:** Uses shipped `_lod` models from vanilla/mods when available and automatically simplifies full models with `meshoptimizer` when none exist (with refraction shader filtering, ground-blend skirt removal, MODS alternate textures, BOS `_SWAP.ini` support, and BC7 object atlasing).
-- **Tree LOD:** GPU-baked crossed-card tree impostors cached by content hash, matching the active modlist's exact tree meshes and textures.
+- **Tree LOD:** GPU-baked billboard clouds (each leaf on exactly one of a few flat cards, so airy crowns keep their gaps), cached by content hash, matching the active modlist's exact tree meshes and textures.
 - **Terrain LOD:** Generates `.btr` terrain & water meshes (including water-only ocean tiles) plus linear-light diffuse and normal maps directly from `LAND` records, matching TruePBR / Community Shaders landscapes.
 - **PGLite / TruePBR aware:** Reads `PBRNifPatcher` configs directly so distant object and terrain LOD follow your PBR setup without needing pre-patched meshes.
 - **Standalone texture stitching:** Automatically derives stitch rules from shipped LOD textures and synthesizes `*noalpha` textures without requiring `DynDOLOD` to be installed (if `Tools\DynDOLOD\Configs` is present, its rules are used as an optional bonus).

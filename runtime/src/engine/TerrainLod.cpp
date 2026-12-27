@@ -19,13 +19,13 @@ namespace {
 		static std::byte* Children(const std::byte* a_node) { return *reinterpret_cast<std::byte* const*>(a_node + 0x30); }
 		// SE 31060 (the segment update): the node's object LOD block (+0x10) is there and its
 		// state (+0xC, bits 28-30) is 3 or 4; otherwise the update returns without doing anything.
-		static bool BlockLoaded(const std::byte* a_node)
+		static const std::byte* LoadedBlock(const std::byte* a_node)
 		{
 			const auto* block = *reinterpret_cast<const std::byte* const*>(a_node + 0x10);
 			if (!block)
-				return false;
+				return nullptr;
 			const auto state = *reinterpret_cast<const std::uint32_t*>(block + 0xC) & 0x70000000;
-			return state == 0x30000000 || state == 0x40000000;
+			return (state == 0x30000000 || state == 0x40000000) ? block : nullptr;
 		}
 		static constexpr std::ptrdiff_t kSize = 80;
 
@@ -50,6 +50,7 @@ namespace {
 
 	std::vector<TerrainTick> s_ticks;  // added at load
 	bool s_installed = false;
+	REL::Relocation<void (*)(std::byte*)> s_updateSegments;
 
 	// SE 1.5.97: BGSTerrainManager::Update (SE ID 31017, RVA 0x4B2960) +0x26D calls SE ID 31041
 	// (RVA 0x4B3B90, 0x70 bytes) with (this, node, a3, a4, uint8 on the stack); the AE code hooks
@@ -88,6 +89,7 @@ bool InstallTerrainTick()
 	// (`[node+0x10]->state & 0x70000000` in {0x30000000, 0x40000000}) and level shift match.
 	if (!VerifyFunction(REL::ID(31060), 0x4B5220, "\x48\x89\x4C\x24\x08\x55\x56\x41\x54\x48\x83\xEC"sv, "terrain segment update"))
 		return false;
+	s_updateSegments = REL::Relocation<void (*)(std::byte*)>{ REL::ID(31060) };
 	// Explicit length: the prologue contains a NUL byte (`80 7C 24 50 00`), so use a sized view.
 	constexpr std::string_view kCalleeBytes{ "\x40\x53\x48\x83\xEC\x20\x80\x7C\x24\x50\x00\x49\x8B\xC1\x4D\x8B", 16 };
 	constexpr HookSpec kSpec{
@@ -113,26 +115,36 @@ RE::TESWorldSpace* TerrainWorld(std::byte* a_manager)
 	return *reinterpret_cast<RE::TESWorldSpace**>(a_manager + 0x8);
 }
 
-std::vector<bool> RefreshCellSegments(std::byte* a_manager, std::span<const std::uint32_t> a_cells)
+const std::byte* LoadedObjectBlock(std::byte* a_manager, std::uint32_t a_cellKey)
 {
-	std::vector<bool> reached(a_cells.size(), false);
 	// SE 31017 passes `[this+0x10]` to the recursive quadtree walker SE 31063, so +0x10 is the root.
 	auto* root = *reinterpret_cast<std::byte**>(a_manager + 0x10);
-	if (!root || a_cells.empty() || !s_installed)
+	if (!root)
+		return nullptr;
+	const auto x = static_cast<std::int16_t>(a_cellKey >> 16), y = static_cast<std::int16_t>(a_cellKey & 0xFFFF);
+	auto* node = LodNode::Find(root, x, y);
+	return node ? LodNode::LoadedBlock(node) : nullptr;
+}
+
+std::vector<const std::byte*> RefreshCellSegments(std::byte* a_manager, std::span<const std::uint32_t> a_cells)
+{
+	std::vector<const std::byte*> reached(a_cells.size(), nullptr);
+	auto* root = *reinterpret_cast<std::byte**>(a_manager + 0x10);
+	if (!root || a_cells.empty() || !s_updateSegments.address())
 		return reached;
-	static REL::Relocation<void (*)(std::byte*)> updateSegments{ REL::ID(31060) };
 	std::vector<std::byte*> nodes;
 	for (std::size_t i = 0; i < a_cells.size(); ++i) {
 		const auto x = static_cast<std::int16_t>(a_cells[i] >> 16), y = static_cast<std::int16_t>(a_cells[i] & 0xFFFF);
 		auto* node = LodNode::Find(root, x, y);
-		if (!node || !LodNode::BlockLoaded(node))
+		const auto* block = node ? LodNode::LoadedBlock(node) : nullptr;
+		if (!block)
 			continue;
-		reached[i] = true;
+		reached[i] = block;
 		if (std::ranges::find(nodes, node) == nodes.end())
 			nodes.push_back(node);
 	}
 	for (auto* node : nodes)
-		updateSegments(node);
+		s_updateSegments(node);
 	return reached;
 }
 
