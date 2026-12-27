@@ -119,13 +119,20 @@ namespace {
 			int32_t x, y;
 			uint32_t location;
 		};
+		struct CellRegs {
+			uint32_t world;
+			int32_t x, y;
+			std::vector<uint32_t> regions;
+		};
 		std::vector<std::pair<uint32_t, BaseObject>> bases;
 		std::vector<std::pair<uint32_t, MaterialObject>> materials;
 		std::vector<std::pair<uint32_t, TextureSet>> textureSets;
 		std::vector<std::pair<uint32_t, uint32_t>> landTextures;
 		std::vector<std::pair<uint32_t, Location>> locations;
+		std::vector<std::pair<uint32_t, std::string>> regions;
 		std::vector<World> worlds;
 		std::vector<CellLoc> cellLocs;
+		std::vector<CellRegs> cellRegs;
 		std::vector<Ref> refs;
 		std::vector<uint32_t> landWorlds;
 		std::vector<uint32_t> questRefs;  // REFRs targeted by QUST ALFR aliases or VMAD script properties
@@ -251,7 +258,7 @@ namespace {
 				++out.unresolved;
 			return g;
 		};
-		auto topFilter = [](Sig label) { return label == sig("WRLD") || label == sig("MATO") || label == sig("TXST") || label == sig("LTEX") || label == sig("LCTN") || label == sig("QUST") || kindOf(label).has_value(); };
+		auto topFilter = [](Sig label) { return label == sig("WRLD") || label == sig("MATO") || label == sig("TXST") || label == sig("LTEX") || label == sig("LCTN") || label == sig("REGN") || label == sig("QUST") || kindOf(label).has_value(); };
 		std::unordered_map<uint32_t, std::array<int, 2>> cellGrid;  // file-local CELL formId -> XCLC grid
 
 		plugin.walk(topFilter, [&](const RecordView& r, const WalkContext& ctx) {
@@ -326,6 +333,17 @@ namespace {
 							loc.parent = lo.globalize(idx, p);
 				});
 				out.locations.emplace_back(id, std::move(loc));
+			} else if (r.type == sig("REGN") && ctx.topLabel == r.type) {
+				const uint32_t id = global(r.formId);
+				if (!id)
+					return;
+				std::string edid;
+				forEachField(r.data(), [&](Sig t, std::span<const uint8_t> f) {
+					if (t == sig("EDID"))
+						edid = zstr(f);
+				});
+				if (!edid.empty())
+					out.regions.emplace_back(id, std::move(edid));
 			} else if (r.type == sig("QUST") && ctx.topLabel == r.type) {
 				if (r.flags & RecFlag::Deleted)
 					return;
@@ -367,6 +385,8 @@ namespace {
 				bool hasGrid = false;
 				int32_t cx = 0, cy = 0;
 				uint32_t loc = 0;
+				bool hasXclr = false;
+				std::vector<uint32_t> regs;
 				forEachField(r.data(), [&](Sig t, std::span<const uint8_t> f) {
 					if (t == sig("XCLC") && f.size() >= 8) {
 						cx = rd<int32_t>(f, 0);
@@ -375,12 +395,20 @@ namespace {
 					} else if (t == sig("XLCN") && f.size() >= 4) {
 						if (const uint32_t l = rd<uint32_t>(f, 0))
 							loc = lo.globalize(idx, l);
+					} else if (t == sig("XCLR") && f.size() >= 4) {
+						hasXclr = true;
+						for (size_t o = 0; o + 4 <= f.size(); o += 4)
+							if (const uint32_t rg = rd<uint32_t>(f, o))
+								if (const uint32_t g = lo.globalize(idx, rg))
+									regs.push_back(g);
 					}
 				});
 				if (hasGrid)
 					cellGrid[r.formId] = {cx, cy};
 				if (hasGrid && loc)
 					out.cellLocs.push_back({world, cx, cy, loc});
+				if (hasGrid && hasXclr)
+					out.cellRegs.push_back({world, cx, cy, std::move(regs)});
 			} else if (ctx.world && r.type == sig("REFR")) {
 				const uint32_t world = global(ctx.world);
 				const uint32_t id = global(r.formId);
@@ -535,6 +563,8 @@ WorldModel build(const LoadOrder& lo, BuildStats* stats)
 			m.landTextures[id] = set;
 		for (auto& [id, loc] : d.locations)
 			m.locations[id] = std::move(loc);
+		for (auto& [id, edid] : d.regions)
+			m.regions[id] = std::move(edid);
 		for (auto& w : d.worlds) {
 			s.worldOverrides.push_back(std::format("{}: {} ({} large refs)", lo.entry(pi).plugin.name(), w.editorId, w.largeRefs.size()));
 			auto& ws = m.worlds[w.id];
@@ -551,8 +581,20 @@ WorldModel build(const LoadOrder& lo, BuildStats* stats)
 			const uint64_t ck = (uint64_t{static_cast<uint32_t>(cl.x)} << 32) | static_cast<uint32_t>(cl.y);
 			m.worlds[cl.world].cellLocations[ck] = cl.location;
 		}
-		for (auto& r : d.refs)
-			m.worlds[r.world].refs[r.id] = r.p;
+		for (auto& cr : d.cellRegs) {
+			const uint64_t ck = (uint64_t{static_cast<uint32_t>(cr.x)} << 32) | static_cast<uint32_t>(cr.y);
+			m.worlds[cr.world].cellRegions[ck] = std::move(cr.regions);
+		}
+		for (auto& r : d.refs) {
+			auto& ws = m.worlds[r.world];
+			if (const auto prev = ws.refs.find(r.id); prev != ws.refs.end()) {
+				const auto& o = prev->second;
+				const float dx = o.pos[0] - r.p.pos[0], dy = o.pos[1] - r.p.pos[1], dz = o.pos[2] - r.p.pos[2];
+				if (o.base != r.p.base || dx * dx + dy * dy + dz * dz > 32.0f * 32.0f)
+					ws.replacedRefs.push_back({o.base, o.pos});
+			}
+			ws.refs[r.id] = r.p;
+		}
 		for (auto w : d.landWorlds)
 			++m.worlds[w].landRecords;  // counts overrides too; exact LAND winners come with terrain
 		questRefs.insert(d.questRefs.begin(), d.questRefs.end());

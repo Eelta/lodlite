@@ -403,7 +403,7 @@ namespace {
 		{
 			if (!parts_) {
 				parts_ = std::make_unique<Parts>(a, files, &problems, assets, bake, pbr.get(), cfg.lodPickFit);  // cfg: the value the shared key hashed
-				const auto newForms = lod::buildLodForms(parts_->model);
+				const auto newForms = lod::buildLodForms(parts_->model, &parts_->bos);
 				if (newForms.hash != pluginKey.formsHash) {
 					auto prevChanged = std::move(pluginKey.changedPlugins);
 					auto prevChangedByWorld = std::move(pluginKey.changedByWorld);

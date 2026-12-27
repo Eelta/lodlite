@@ -26,7 +26,7 @@ namespace fs = std::filesystem;
 
 namespace {
 	constexpr uint64_t kPluginKeyVersion = 2;
-	constexpr std::array<char, 8> kFormsMagic{'L', 'O', 'D', 'F', 'R', 'M', '0', '1'};
+	constexpr std::array<char, 8> kFormsMagic{'L', 'O', 'D', 'F', 'R', 'M', '0', '2'};
 	constexpr std::array<char, 8> kCacheMagic{'P', 'L', 'G', 'K', 'E', 'Y', '0', '3'};
 	constexpr uint8_t kCellHasWater = 0x02;
 	constexpr float kWaterDefault = 1e30f;
@@ -341,7 +341,16 @@ namespace {
 		plugin->walk(topFilter, [&](const RecordView& r, const WalkContext& ctx) {
 			if (isBaseGroup(r.type) && ctx.topLabel == r.type) {
 				const uint64_t key = resolveKey(r.formId);
-				const auto g = lookupGroup(forms->bases, key);
+				auto g = lookupGroup(forms->bases, key);
+				if (!g && !forms->bosEdids.empty()) {
+					bool matchedEdid = false;
+					forEachField(r.data(), [&](Sig t, std::span<const uint8_t> f) {
+						if (!matchedEdid && t == sig("EDID"))
+							matchedEdid = std::ranges::binary_search(forms->bosEdids, Fnv{}.str(lower(zstr(f))).h);
+					});
+					if (matchedEdid)
+						g = kGlobalFormGroup;
+				}
 				if (!g)
 					return;
 				Fnv h;
@@ -514,6 +523,8 @@ namespace {
 				uint64_t locKey = 0;
 				uint8_t flags = 0;
 				float water = kWaterDefault;
+				bool hasXclr = false;
+				std::vector<uint64_t> matchedRegs;
 				forEachField(r.data(), [&](Sig t, std::span<const uint8_t> f) {
 					if (t == sig("XCLC") && f.size() >= 8) {
 						cx = rd<int32_t>(f, 0);
@@ -521,6 +532,13 @@ namespace {
 						hasGrid = true;
 					} else if (t == sig("XLCN") && f.size() >= 4) {
 						locKey = resolveKey(rd<uint32_t>(f, 0));
+					} else if (t == sig("XCLR") && f.size() >= 4 && !forms->bosRegions.empty()) {
+						hasXclr = true;
+						for (size_t o = 0; o + 4 <= f.size(); o += 4) {
+							const uint64_t rk = resolveKey(rd<uint32_t>(f, o));
+							if (rk && std::ranges::binary_search(forms->bosRegions, rk))
+								matchedRegs.push_back(rk);
+						}
 					} else if (t == sig("DATA") && !f.empty()) {
 						flags = f[0];
 					} else if (t == sig("XCLW") && f.size() >= 4) {
@@ -532,6 +550,15 @@ namespace {
 				cellGrid[r.formId] = {cx, cy};
 				if (locKey)
 					out.records.push_back({Fnv{worldKey}.add(sig("XLCN")).add(cx).add(cy).h, locKey, group, 0});
+				if (hasXclr) {
+					std::ranges::sort(matchedRegs);
+					matchedRegs.erase(std::ranges::unique(matchedRegs).begin(), matchedRegs.end());
+					Fnv rh;
+					rh.add(matchedRegs.size());
+					for (uint64_t rk : matchedRegs)
+						rh.add(rk);
+					out.records.push_back({Fnv{worldKey}.add(sig("XCLR")).add(cx).add(cy).h, rh.h, group, 0});
+				}
 				const bool hasWater = (flags & kCellHasWater) != 0;
 				out.records.push_back({Fnv{worldKey}.add(sig("XCLW")).add(cx).add(cy).h,
 					Fnv{}.add(hasWater).add(hasWater ? hashFloat(water) : uint64_t{0}).h, group, 0});
@@ -813,7 +840,7 @@ namespace {
 	}
 }
 
-LodForms buildLodForms(const world::WorldModel& model)
+LodForms buildLodForms(const world::WorldModel& model, const BosStats* bos)
 {
 	LodForms f;
 	std::unordered_map<std::string, uint32_t> groupIdxByName;
@@ -886,6 +913,13 @@ LodForms buildLodForms(const world::WorldModel& model)
 		if (txstId)
 			assignGroup(txstsMap, model.formKeys.of(txstId), kGlobalFormGroup);
 	}
+	if (bos) {
+		for (uint64_t bk : bos->extraBaseKeys)
+			if (bk)
+				basesMap.emplace(bk, kGlobalFormGroup);
+		f.bosEdids = bos->extraBaseEdids;
+		f.bosRegions = bos->extraRegionKeys;
+	}
 
 	f.worlds = sortedPairs(worldsMap);
 	f.refs = sortedPairs(refsMap);
@@ -904,6 +938,12 @@ LodForms buildLodForms(const world::WorldModel& model)
 		for (const auto& [k, g] : *vec)
 			h.add(k).add(g);
 	}
+	h.add(f.bosEdids.size());
+	for (uint64_t eh : f.bosEdids)
+		h.add(eh);
+	h.add(f.bosRegions.size());
+	for (uint64_t rk : f.bosRegions)
+		h.add(rk);
 	f.hash = h.h | 1;
 	return f;
 }
@@ -925,6 +965,8 @@ void saveLodForms(const fs::path& out, const LodForms& f)
 	w.vec(f.matos);
 	w.vec(f.ltexs);
 	w.vec(f.lctns);
+	w.vec(f.bosEdids);
+	w.vec(f.bosRegions);
 	replaceFile(lodFormsPath(out), w.b);
 }
 
@@ -953,6 +995,8 @@ std::optional<LodForms> loadLodForms(const fs::path& out)
 	f.matos = r.vec<std::pair<uint64_t, uint32_t>>();
 	f.ltexs = r.vec<std::pair<uint64_t, uint32_t>>();
 	f.lctns = r.vec<std::pair<uint64_t, uint32_t>>();
+	f.bosEdids = r.vec<uint64_t>();
+	f.bosRegions = r.vec<uint64_t>();
 	if (!r.ok || r.at != bytes->size() || !f.hash)
 		return std::nullopt;
 	return f;
