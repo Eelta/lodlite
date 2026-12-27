@@ -1,6 +1,6 @@
 # EasyLod - lodlite
 
-Local v0.8.0-alpha integration for **Skyrim SE 1.5.97** + **MO2 2.4.4**, based on lodlite by **Mentally0Unstable** (upstream `d90c918`, tag `v0.8.0-alpha`; merges v0.7.3 through v0.8.0-alpha into the SE fork). The original upstream instructions below describe other runtimes; for this build use [SE-1597.md](SE-1597.md).
+Local v0.8.1-alpha integration for **Skyrim SE 1.5.97** + **MO2 2.4.4**, based on lodlite by **Mentally0Unstable**. The merged upstream source is `d90c918`, tag `v0.8.0-alpha` (v0.7.3 through v0.8.0-alpha); the fork's own build version is labelled 0.8.1 to match the official 0.8.1 packages, which are a version relabel of that source (upstream main has no 0.8.1 commit). The original upstream instructions below describe other runtimes; for this build use [SE-1597.md](SE-1597.md).
 
 > **Skyrim SE 1.5.97 / MO2 2.4.4 fork:** the offline builder (`lodlite_cli.exe`), the MO2 plugin
 > (PyQt5 / MO2 2.4.4) and the SKSE runtime (CommonLibSSE-NG, SE-only 1.5.97 build with load-time
