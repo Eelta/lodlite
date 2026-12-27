@@ -119,6 +119,7 @@ namespace {
 		lod::TerrainBakeConfig cfg;
 		if (a.size)
 			cfg.size = uint32_t(a.size);
+		cfg.repeatsPerCell = static_cast<float>(a.terrainRepeatsPerCell);
 		if (!a.normalDetail)
 			cfg.normalStrength = 0;
 		if (!a.terrainVertexColors)

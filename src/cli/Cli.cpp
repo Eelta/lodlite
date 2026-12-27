@@ -118,6 +118,25 @@ Args parse(int argc, char** argv)
 		else if (k == "--terrain-tiles") a.terrainTiles = v != "0";
 		else if (k == "--terrain-vertex-colors") a.terrainVertexColors = v != "0";
 		else if (k == "--terrain-only") a.terrainOnly = v != "0";
+		else if (k == "--terrain-texture-size") {
+			const int n = toInt(k, v, 0);
+			if (n != 0 && (n < 64 || n > 2048 || (n & (n - 1)) != 0))
+				throw std::runtime_error("--terrain-texture-size: 0 (legacy) or a power of two from 64 to 2048");
+			a.terrainTextureSize = n;
+		}
+		else if (k == "--terrain-repeats-per-cell") {
+			const int n = toInt(k, v, 1);
+			if (n > 64)
+				throw std::runtime_error("--terrain-repeats-per-cell: 1 to 64");
+			a.terrainRepeatsPerCell = n;
+		}
+		else if (k == "--terrain-normal-format") {
+			const std::string lv = lower(v);
+			if (lv != "bc1" && lv != "bc5")
+				throw std::runtime_error("--terrain-normal-format: bc1 or bc5");
+			a.terrainNormalBc5 = lv == "bc5";
+		}
+		else if (k == "--terrain-force") a.terrainForce = v != "0";
 		else if (k == "--cache") a.cache = u8path(v);
 		else if (k == "--report") a.report = u8path(v);
 		else if (k == "--out") a.out = u8path(v);

@@ -40,8 +40,16 @@ namespace {
 	TerrainBakeConfig bakeConfig(const TerrainLodConfig& cfg, const LodSettings& tree, int level)
 	{
 		TerrainBakeConfig b = cfg.bake;
-		if (level > tree.minLevel)
-			b.size = cfg.coarseSize;
+		if (level > tree.minLevel) {
+			if (cfg.scaleCoarse) {
+				uint32_t size = cfg.bake.size;
+				for (int l = tree.minLevel; l < level && size > 32; l *= 2)
+					size /= 2;
+				b.size = std::max(32u, size);
+			} else {
+				b.size = cfg.coarseSize;
+			}
+		}
 		return b;
 	}
 
@@ -192,6 +200,12 @@ uint64_t terrainLodKey(const TerrainLodConfig& cfg)
 	h.add(cfg.mesh.resolution).add(cfg.mesh.skirtDepth).add(cfg.mesh.maxError.value_or(-1.0f));
 	const auto& b = cfg.bake;
 	h.add(b.size).add(cfg.coarseSize).add(b.repeatsPerCell).add(b.vertexColorStrength).add(b.normalStrength).add(b.pbrGamma).add(b.pbrScale).add(b.occlusionStrength);
+	// High-resolution options extend the key only when enabled: the default configuration keeps
+	// the exact legacy key, so existing terrain-only outputs stay current until a setting changes.
+	if (cfg.scaleCoarse)
+		h.str("coarse-scale");
+	if (cfg.normalBc5)
+		h.str("normal-bc5");
 	return h.str(cfg.defaultDiffuse).str(cfg.defaultNormal).h;
 }
 
@@ -223,17 +237,20 @@ TerrainLodStats buildTerrainLod(const TerrainLodInputs& in, const fs::path& out,
 		const NodeId id{n.level, n.x, n.y};
 		const auto files = nodeFiles(in.world, id);
 		const uint64_t key = nodeKey(n);
-		if (const auto it = old.find(id); it != old.end() && it->second == key && present(out, files)) {
-			keys[i] = key;
-			return;
+		if (!cfg.force) {
+			if (const auto it = old.find(id); it != old.end() && it->second == key && present(out, files)) {
+				keys[i] = key;
+				return;
+			}
 		}
 		const auto tile = buildTerrainTile(in.terrain, n.level, n.x, n.y, cfg.mesh);
 		TerrainBakeStats bs;
 		const auto tex = tile ? bakeTerrainTextures(bake, n.level, n.x, n.y, bakeConfig(cfg, in.tree, n.level), &bs) : std::nullopt;
 		if (!tex)
 			return;
+		const auto normalFormat = cfg.normalBc5 ? render::DdsFormat::BC5 : render::DdsFormat::BC1;
 		replaceFile(pathBelow(out, files[1]), render::encodeDds(tex->diffuse, {.format = render::DdsFormat::BC1, .linearLightMips = true}));
-		replaceFile(pathBelow(out, files[2]), render::encodeDds(tex->normal, {.format = render::DdsFormat::BC1}));
+		replaceFile(pathBelow(out, files[2]), render::encodeDds(tex->normal, {.format = normalFormat}));
 		replaceFile(pathBelow(out, files[0]), writeTerrainTile(*tile, in.world, n.level, n.x, n.y));
 		keys[i] = key;
 		built[i] = 1;

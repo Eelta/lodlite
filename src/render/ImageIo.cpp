@@ -105,7 +105,10 @@ namespace {
 			return mips;
 		ScratchImage out;
 		{
-			const DXGI_FORMAT f = format == DdsFormat::BC1 ? DXGI_FORMAT_BC1_UNORM : format == DdsFormat::BC3 ? DXGI_FORMAT_BC3_UNORM : DXGI_FORMAT_BC7_UNORM;
+			const DXGI_FORMAT f = format == DdsFormat::BC1 ? DXGI_FORMAT_BC1_UNORM
+				: format == DdsFormat::BC3 ? DXGI_FORMAT_BC3_UNORM
+				: format == DdsFormat::BC5 ? DXGI_FORMAT_BC5_UNORM
+				: DXGI_FORMAT_BC7_UNORM;
 			bool done = false;
 			if (format == DdsFormat::BC7 && gpu && !gpu->impl().isSoftware && !gpu->impl().gpuCompressFailed.load(std::memory_order_relaxed)) {
 				std::lock_guard lock(gpu->impl().contextMutex);

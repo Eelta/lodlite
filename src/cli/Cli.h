@@ -67,6 +67,10 @@ struct Args {
 	bool terrainTiles = true;           // world: terrain LOD meshes and textures from LAND (lod/TerrainLod; 0: none, an earlier build's deleted)
 	bool terrainVertexColors = true;    // world / terraintile --textures: bake LAND vertex colors (VCLR) into terrain LOD diffuse textures
 	bool terrainOnly = false;           // world: only terrain LOD (meshes/textures/BTR/DDS); skip object/tree LOD, atlases and runtime lists
+	int terrainTextureSize = 0;         // world: max edge of terrain LOD textures at the tree's finest level (0: legacy 512 at finest / 256 above)
+	int terrainRepeatsPerCell = 24;     // world: landscape texture repeats per cell in baked terrain LOD (1..64; 24: legacy)
+	bool terrainNormalBc5 = false;      // world: store terrain LOD normal maps as BC5 instead of BC1
+	bool terrainForce = false;          // world: rebuild every terrain tile even when its inputs key matches
 	bool force = false;                 // world: build even when the inputs match the last complete build
 	bool terrain = false;               // refs: each ref of the area with the terrain height under it
 	bool autoLod = true;                // world / chunk: LOD models simplified from full models for objects that have none

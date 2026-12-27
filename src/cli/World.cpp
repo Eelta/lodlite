@@ -149,8 +149,23 @@ namespace {
 			cfg.lodPickFit = a.lodPickFit;
 			terrainCfg.threads = a.threads;
 			terrainCfg.bake.vertexColorStrength = a.terrainVertexColors ? 1.0f : 0.0f;
+			if (a.terrainTextureSize > 0) {
+				terrainCfg.bake.size = static_cast<uint32_t>(a.terrainTextureSize);
+				terrainCfg.scaleCoarse = true;  // coarse levels: size, /2, /4, ... (at least 32 px)
+			}
+			terrainCfg.bake.repeatsPerCell = static_cast<float>(a.terrainRepeatsPerCell);
+			terrainCfg.normalBc5 = a.terrainNormalBc5;
+			terrainCfg.force = a.force || a.terrainForce;
 			terrainCfg.defaultDiffuse = mo2.iniSetting("Landscape", "sDefaultLandDiffuseTexture");
 			terrainCfg.defaultNormal = mo2.iniSetting("Landscape", "sDefaultLandNormalTexture");
+			if (a.terrainTiles) {
+				if (terrainCfg.scaleCoarse)
+					std::println("terrain LOD settings: max texture edge {} px at the finest level (coarse levels scale down proportionally), repeats per cell {}, normal format {}, force {}",
+						terrainCfg.bake.size, a.terrainRepeatsPerCell, a.terrainNormalBc5 ? "bc5" : "bc1", terrainCfg.force ? "yes" : "no");
+				else
+					std::println("terrain LOD settings: texture {} px at the finest level and {} px above (legacy), repeats per cell {}, normal format {}, force {}",
+						terrainCfg.bake.size, terrainCfg.coarseSize, a.terrainRepeatsPerCell, a.terrainNormalBc5 ? "bc5" : "bc1", terrainCfg.force ? "yes" : "no");
+			}
 			pluginKey = lod::pluginLodKeyWithCache(assets, files, a.out);
 			bosKey = lod::bosSwapsKeyWithCache(assets, a.out);
 			if (pluginKey.cacheStale)
@@ -216,8 +231,9 @@ namespace {
 		std::vector<std::string> checkReasons(const std::vector<std::string>& list) const
 		{
 			std::vector<std::string> reasons(list.size());
-			if (a.force || !a.compare.empty()) {
-				std::ranges::fill(reasons, a.force ? std::string("forced") : std::string("compare"));
+			if (a.force || a.terrainForce || !a.compare.empty()) {
+				const std::string why = a.force ? "forced" : a.terrainForce ? "terrain forced" : "compare";
+				std::ranges::fill(reasons, why);
 				return reasons;
 			}
 			lod::WorldRebuildCheck check{&sharedKeyParts, &assets, pbr.get(), &bosKey.changedFiles, &pluginKey.changedPlugins, &sharedOutputsReason};

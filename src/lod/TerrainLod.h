@@ -31,6 +31,17 @@ struct TerrainLodConfig {
 	TerrainTileConfig mesh;
 	TerrainBakeConfig bake;  // its size: the finest level's textures
 	uint32_t coarseSize = 256;  // texture side above the finest level (as xLODGen: 512 at level 4, 256 above)
+	// High-resolution mode: levels above the tree's finest one halve with each level (bake.size,
+	// /2, /4, ..., at least 32 px) instead of all taking coarseSize. It extends the key only when
+	// true, so the default (false) keeps the legacy keys, outputs and incremental behavior.
+	bool scaleCoarse = false;
+	// Store terrain normal maps as two-channel BC5 instead of BC1 (keeps the slope's X/Y at 8 bits
+	// each, twice the bytes). Opt-in; it extends the key only when true.
+	bool normalBc5 = false;
+	// Rebuild every tile even when its node key and files already match (--force /
+	// --terrain-force). Deliberately NOT part of the key: after the forced rebake the next
+	// ordinary run sees the same keys again and is a no-op.
+	bool force = false;
 	// The game ini's [Landscape] sDefaultLandDiffuseTexture / sDefaultLandNormalTexture (empty: not
 	// set; defaultTerrainMaterial).
 	std::string defaultDiffuse, defaultNormal;

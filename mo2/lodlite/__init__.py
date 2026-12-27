@@ -130,6 +130,21 @@ class Lodlite(mobase.IPluginTool):
                 False,
             ),
             mobase.PluginSetting(
+                "terrain_texture_size",
+                "High-resolution terrain LOD: largest texture edge in pixels at the finest LOD level; coarser levels halve it (minimum 32 px). 0 keeps the legacy layout (512 px at the finest level, 256 px above). Try 1024 together with terrain_repeats_per_cell 8; changing it rebuilds all terrain tiles.",
+                0,
+            ),
+            mobase.PluginSetting(
+                "terrain_repeats_per_cell",
+                "Landscape texture repeats per cell when baking terrain LOD (1-64). 24 is the legacy value; lower values such as 8 keep more texture detail in the pixels of a repeat at distance. Changing it rebuilds all terrain tiles.",
+                24,
+            ),
+            mobase.PluginSetting(
+                "terrain_normal_bc5",
+                "Store terrain LOD normal maps as two-channel BC5 instead of BC1 (sharper terrain lighting at twice the normal-map bytes). Opt-in; BC1 remains the default.",
+                False,
+            ),
+            mobase.PluginSetting(
                 "map_lod32",
                 "Generate Object LOD 32 (.32.bto) for 3D world map mods (ACMOS / A Quality World Map / uLockedObjectMapLOD=32). Leave off for Flat World Map Framework (FWMF) / paper maps",
                 False,
@@ -160,6 +175,18 @@ class Lodlite(mobase.IPluginTool):
             return s not in ("0", "false", "no", "off")
         return default if val is None else bool(val)
 
+    def _int_setting(self, key: str, default: int = 0) -> int:
+        val = self._setting(key)
+        if isinstance(val, bool):
+            return default
+        if isinstance(val, int):
+            return val
+        try:
+            s = str(val).strip()
+            return int(s) if s else default
+        except (TypeError, ValueError):
+            return default
+
     def _parent(self):
         return self._window or QApplication.activeWindow()
 
@@ -178,7 +205,7 @@ class Lodlite(mobase.IPluginTool):
         box = QMessageBox(self._parent())
         box.setWindowTitle("lodlite")
         box.setText(f'Update distant LOD into "{mod}" for profile "{self._org.profileName()}"?')
-        box.setInformativeText("Incremental checks only changed inputs (~1.5 s if unchanged). Force rechecks every chunk.")
+        box.setInformativeText("Incremental checks only changed inputs (~1.5 s if unchanged). Force rechecks every chunk and rebuilds all terrain tiles.")
         btn_inc = box.addButton("Incremental Update", _ACCEPT_ROLE)
         btn_force = box.addButton("Force Recheck (--force 1)", _ACTION_ROLE)
         box.addButton(_BUTTON_CANCEL)
@@ -330,6 +357,14 @@ class Lodlite(mobase.IPluginTool):
             args += ["--terrain-vertex-colors", "0"]
         if self._bool_setting("terrain_only", False):
             args += ["--terrain-only", "1"]
+        terrain_texture_size = self._int_setting("terrain_texture_size", 0)
+        if terrain_texture_size > 0:
+            args += ["--terrain-texture-size", str(terrain_texture_size)]
+        terrain_repeats = self._int_setting("terrain_repeats_per_cell", 24)
+        if terrain_repeats != 24:
+            args += ["--terrain-repeats-per-cell", str(terrain_repeats)]
+        if self._bool_setting("terrain_normal_bc5", False):
+            args += ["--terrain-normal-format", "bc5"]
         if self._bool_setting("map_lod32", False):
             args += ["--map-lod32", "1"]
         exclude_worlds = str(self._setting("exclude_worlds") or "").strip()

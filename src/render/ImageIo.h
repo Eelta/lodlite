@@ -15,7 +15,7 @@ namespace lodlite::render {
 
 class Gpu;
 
-enum class DdsFormat { RGBA8, BC1, BC3, BC7 };
+enum class DdsFormat { RGBA8, BC1, BC3, BC5, BC7 };
 
 struct DdsOptions {
 	DdsFormat format = DdsFormat::BC7;
