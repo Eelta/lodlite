@@ -3,6 +3,7 @@
 #include "engine/Frame.h"
 #include "engine/LargeRefLod.h"
 #include "lod/CloneLoader.h"
+#include "lod/Occlusion.h"
 #include "util/GamePath.h"
 #include "util/Profile.h"
 
@@ -311,7 +312,9 @@ namespace lodlite::lod
 				{
 					prof::Scope attScope(prof::Bucket::kAttach);
 					a_res.node->local = root->world.Invert() * entry.at;
-					a_res.node->SetAppCulled(ShouldCullCopyForRef(entry.ref));
+					std::int32_t eyeX = 0, eyeY = 0;
+					const bool tvdtVis = !CurrentEyeCell(eyeX, eyeY) || IsCellVisible(cell.world, eyeX, eyeY, cell.x, cell.y, true);
+					a_res.node->SetAppCulled(!tvdtVis || ShouldCullCopyForRef(entry.ref));
 					root->AttachChild(a_res.node.get(), true);
 					RE::NiUpdateData update{};
 					a_res.node->UpdateDownwardPass(update, 0);
@@ -355,9 +358,18 @@ namespace lodlite::lod
 						SetMapOpen(open);
 				}
 
-				const bool doCull = (now - lastCull_) >= kCullEvery;
-				if (doCull)
+				std::int32_t eyeX = 0, eyeY = 0;
+				const bool hasEye = CurrentEyeCell(eyeX, eyeY);
+				const bool occActive = OcclusionCullingActive();
+				const bool eyeChanged = (hasEye != lastEyeValid_) || (hasEye && (eyeX != lastEyeX_ || eyeY != lastEyeY_)) || (occActive != lastOccActive_);
+				const bool doCull = eyeChanged || (now - lastCull_) >= kCullEvery;
+				if (doCull) {
 					lastCull_ = now;
+					lastEyeValid_ = hasEye;
+					lastEyeX_ = eyeX;
+					lastEyeY_ = eyeY;
+					lastOccActive_ = occActive;
+				}
 
 				struct Hide
 				{
@@ -376,9 +388,10 @@ namespace lodlite::lod
 					std::lock_guard state(stateMutex_);
 					for (auto& [key, cell] : cells_) {
 						if (doCull && cell.entries) {
+							const bool tvdtVis = !hasEye || IsCellVisible(cell.world, eyeX, eyeY, cell.x, cell.y, true);
 							for (std::size_t i = 0; i < cell.nodes.size(); ++i)
 								if (auto& n = cell.nodes[i])
-									n->SetAppCulled(ShouldCullCopyForRef((*cell.entries)[i].ref));
+									n->SetAppCulled(!tvdtVis || ShouldCullCopyForRef((*cell.entries)[i].ref));
 						}
 						// Hide once all queued refs for the cell have resolved even if some failed
 						// to load: keeping countdowns[cell] at {kUnset, 1} would permanently lock
@@ -414,6 +427,9 @@ namespace lodlite::lod
 			std::uint32_t generation_ = 0;
 			RE::NiPointer<RE::NiNode> root_, modelsRoot_;  // main thread only
 			Clock::time_point lastCull_{};    // main thread only
+			std::int32_t lastEyeX_ = 0, lastEyeY_ = 0;  // main thread only
+			bool lastEyeValid_ = false;       // main thread only
+			bool lastOccActive_ = false;      // main thread only
 			bool mapOpen_ = false;            // main thread only
 			struct Stats
 			{

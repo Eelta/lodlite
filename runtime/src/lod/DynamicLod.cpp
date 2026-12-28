@@ -2,6 +2,7 @@
 
 #include "engine/Frame.h"
 #include "lod/CloneLoader.h"
+#include "lod/Occlusion.h"
 #include "util/GamePath.h"
 #include "util/Profile.h"
 
@@ -127,6 +128,8 @@ namespace lodlite::lod
 			RE::FormID base = 0;
 			RE::FormID parent = 0;
 			std::uint32_t flags = 0;
+			std::int32_t cellX = 0;
+			std::int32_t cellY = 0;
 			float maxDist = 40960.0f;
 			std::string model;
 			RE::NiTransform at;
@@ -201,6 +204,8 @@ namespace lodlite::lod
 					continue;
 				}
 				e.model = std::move(modelPath);
+				e.cellX = cx;
+				e.cellY = cy;
 				e.id = static_cast<std::uint32_t>(wd.all.size());
 				wd.maxEntryDist = std::max(wd.maxEntryDist, e.maxDist);
 				wd.cells[cellKey(cx, cy)].push_back(e.id);
@@ -362,7 +367,9 @@ namespace lodlite::lod
 				RE::NiNode* parentRoot = anim ? animRoot_.get() : staticRoot_.get();
 
 				a_res.node->local = parentRoot->world.Invert() * e.at;
-				bool want = ShouldDrawNow(e, lastNight_);
+				std::int32_t eyeX = 0, eyeY = 0;
+				const bool tvdtVis = !CurrentEyeCell(eyeX, eyeY) || IsCellVisible(currentWorld_, eyeX, eyeY, e.cellX, e.cellY, true);
+				bool want = tvdtVis && ShouldDrawNow(e, lastNight_);
 				if (want && a_res.orderedNodes > 0) {
 					const std::uint32_t used = CurrentVisibleOrderedNodes();
 					if (used + a_res.orderedNodes > cfg_.maxOrderedNodes)
@@ -487,6 +494,7 @@ namespace lodlite::lod
 					ClearActive();
 					currentWorld_ = world;
 					lastEval_ = {};
+					lastEyeValid_ = false;
 					if (world)
 						logger::info("dynamic: entered worldspace {}", world->GetFormEditorID() ? world->GetFormEditorID() : "(unnamed)");
 				}
@@ -496,11 +504,20 @@ namespace lodlite::lod
 				// Advance animated dynamic LOD every frame (TES::objRoot does not tick NiTimeControllers on its own).
 				TickAnimations();
 
+				std::int32_t eyeX = 0, eyeY = 0;
+				const bool hasEye = CurrentEyeCell(eyeX, eyeY);
+				const bool occActive = OcclusionCullingActive();
+				const bool eyeChanged = (hasEye != lastEyeValid_) || (hasEye && (eyeX != lastEyeX_ || eyeY != lastEyeY_)) || (occActive != lastOccActive_);
+
 				const auto now = Clock::now();
-				const bool forced = forceEval_.exchange(false, std::memory_order_acq_rel);
+				const bool forced = eyeChanged || forceEval_.exchange(false, std::memory_order_acq_rel);
 				if (!forced && (now - lastEval_) < kEvalEvery)
 					return;
 				lastEval_ = now;
+				lastEyeValid_ = hasEye;
+				lastEyeX_ = eyeX;
+				lastEyeY_ = eyeY;
+				lastOccActive_ = occActive;
 				prof::Scope evalScope(prof::Bucket::kDynEval);
 
 				if (!EnsureRoots())
@@ -537,6 +554,11 @@ namespace lodlite::lod
 					for (std::int32_t cx = pcx - radiusCells; cx <= pcx + radiusCells; ++cx) {
 						const auto cit = wd.cells.find(cellKey(cx, cy));
 						if (cit == wd.cells.end())
+							continue;
+						// TVDT 3x3 preload gate: skip cells occluded from the player's entire 3x3 cell
+						// neighborhood so hidden entries behind mountain ridges neither load nor steal
+						// maxActive slots, while entries 1 cell from becoming visible preload cleanly.
+						if (hasEye && !IsCellVisible(world, eyeX, eyeY, cx, cy, false))
 							continue;
 						for (std::uint32_t id : cit->second) {
 							const Entry& e = wd.all[id];
@@ -575,6 +597,7 @@ namespace lodlite::lod
 				// 2. Evict active entries that left range, were disabled, or lost priority to closer/higher-tier entries.
 				std::uint32_t wantedOrderedTotal = 0;
 				std::size_t orderedCapped = 0;
+				std::size_t tvdtCulled = 0;
 				struct OrderedCand
 				{
 					ActiveEntry* act;
@@ -592,7 +615,10 @@ namespace lodlite::lod
 					if (it->second.node) {
 						const Entry& e = wd.all[it->first];
 						const bool wasVisible = !it->second.node->GetAppCulled();
-						const bool want = ShouldDrawNow(e, lastNight_);
+						const bool tvdtVis = !hasEye || IsCellVisible(world, eyeX, eyeY, e.cellX, e.cellY, true);
+						if (!tvdtVis)
+							++tvdtCulled;
+						const bool want = tvdtVis && ShouldDrawNow(e, lastNight_);
 						if (want && it->second.orderedNodes > 0) {
 							wantedOrderedTotal += it->second.orderedNodes;
 							const float dx = e.at.translate.x - pos.x;
@@ -652,8 +678,10 @@ namespace lodlite::lod
 								++animDrawn;
 						}
 					}
-					logger::info("dynamic: {} active ({} visible, {} animated, {} ordered{}, {} seqs), {} total loaded, night={}",
-						active_.size(), drawn, animDrawn, orderedDrawn,
+					logger::info("dynamic: {} active ({} visible{}, {} animated, {} ordered{}, {} seqs), {} total loaded, night={}",
+						active_.size(), drawn,
+						tvdtCulled ? std::format(", {} tvdt-culled", tvdtCulled) : "",
+						animDrawn, orderedDrawn,
 						orderedCapped ? std::format(", {} capped", orderedCapped) : "",
 						sequencesActivated_, loadedTotal_, lastNight_ ? "yes" : "no");
 					lastStats_ = now;
@@ -670,6 +698,9 @@ namespace lodlite::lod
 			std::atomic<bool> forceEval_{ false };
 			Clock::time_point lastEval_{};
 			Clock::time_point lastStats_{};
+			std::int32_t lastEyeX_ = 0, lastEyeY_ = 0;
+			bool lastEyeValid_ = false;
+			bool lastOccActive_ = false;
 			std::size_t loadedTotal_ = 0;
 			std::size_t sequencesActivated_ = 0;
 			float animTime_ = 0.0f;

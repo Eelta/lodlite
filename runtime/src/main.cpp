@@ -142,10 +142,11 @@ SKSEPluginLoad(const SKSE::LoadInterface* a_skse)
 		readIniDouble("Debug", "fSpikeThresholdMs", 25.0));
 	const bool midRingEnabled = readIniBool("MidRing", "bEnabled", true);
 	const bool occlusionEnabled = readIniBool("Occlusion", "bEnabled", true);
+	const bool occlusionCullClones = readIniBool("Occlusion", "bCullClones", true);
 	static bool s_standInsEnabled = true;
 	s_standInsEnabled = readIniBool("StandIns", "bEnabled", true);
 	if (occlusionEnabled)
-		lodlite::lod::InstallOcclusion();
+		lodlite::lod::InstallOcclusion(occlusionCullClones);
 	else
 		logger::info("occlusion: disabled via lodlite.ini");
 	if (!lodlite::engine::InstallFrameHook()) {
