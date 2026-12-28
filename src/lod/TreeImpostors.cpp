@@ -119,11 +119,14 @@ namespace {
 
 	bool deserialize(const std::vector<uint8_t>& z, TreeImpostor& t)
 	{
+		constexpr uint64_t kMaxCacheBytes = 256ull * 1024ull * 1024ull;
 		if (z.size() < 8)
 			return false;
 		uint64_t raw = 0;
 		std::memcpy(&raw, z.data(), 8);
-		std::vector<uint8_t> b(raw);
+		if (raw == 0 || raw > kMaxCacheBytes)
+			return false;
+		std::vector<uint8_t> b(static_cast<size_t>(raw));
 		uLongf n = static_cast<uLongf>(raw);
 		if (uncompress(b.data(), &n, z.data() + 8, static_cast<uLong>(z.size() - 8)) != Z_OK || n != raw)
 			return false;

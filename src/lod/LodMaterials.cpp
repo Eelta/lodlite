@@ -129,7 +129,7 @@ const std::vector<FullModelMaterials::FullShape>* FullModelMaterials::shapesOf(c
 	if (auto bytes = assets_.read(key))
 		if (auto meshes = nif::readMeshes(*bytes)) {
 			if (pbrPatcher_)
-				pbrPatcher_->apply(*meshes, key);
+				pbrPatcher_->apply(*meshes, key, &assets_);
 			shapes.emplace();
 			for (auto& m : *meshes)
 				if (isSolidShape(m))

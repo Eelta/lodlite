@@ -87,15 +87,31 @@ inline void populateTriShape(nifly::BSTriShape& shape, const std::vector<nifly::
 	}
 }
 
+inline float clampHalf(float v) noexcept
+{
+	constexpr float kHalfMax = 65504.0f;
+	return std::isfinite(v) ? std::clamp(v, -kHalfMax, kHalfMax) : 0.0f;
+}
+
+inline float safeDivScale(float scale) noexcept
+{
+	return (std::isfinite(scale) && scale > 0.0f) ? scale : 1.0f;
+}
+
 struct Bounds {
 	nifly::Vector3 lo{1e30f, 1e30f, 1e30f}, hi{-1e30f, -1e30f, -1e30f};
+	bool empty() const noexcept { return lo.x > hi.x || lo.y > hi.y || lo.z > hi.z; }
 	void add(float x, float y, float z)
 	{
+		if (!std::isfinite(x) || !std::isfinite(y) || !std::isfinite(z))
+			return;
 		lo.x = std::min(lo.x, x), lo.y = std::min(lo.y, y), lo.z = std::min(lo.z, z);
 		hi.x = std::max(hi.x, x), hi.y = std::max(hi.y, y), hi.z = std::max(hi.z, z);
 	}
 	void add(const Bounds& b)
 	{
+		if (b.empty())
+			return;
 		add(b.lo.x, b.lo.y, b.lo.z);
 		add(b.hi.x, b.hi.y, b.hi.z);
 	}
@@ -130,8 +146,13 @@ inline std::vector<uint32_t> segmentOrder(const std::vector<uint32_t>& segmentOf
 inline std::unique_ptr<nifly::BSMultiBoundNode> multiBoundNode(nifly::NiHeader& hdr, nifly::BSCPCullingType cull, const Bounds& box)
 {
 	auto aabb = std::make_unique<nifly::BSMultiBoundAABB>();
-	aabb->center = (box.lo + box.hi) / 2;
-	aabb->halfExtent = (box.hi - box.lo) / 2;
+	if (!box.empty()) {
+		aabb->center = (box.lo + box.hi) / 2;
+		aabb->halfExtent = (box.hi - box.lo) / 2;
+	} else {
+		aabb->center = nifly::Vector3(0.0f, 0.0f, 0.0f);
+		aabb->halfExtent = nifly::Vector3(0.0f, 0.0f, 0.0f);
+	}
 	auto mb = std::make_unique<nifly::BSMultiBound>();
 	mb->dataRef.index = hdr.AddBlock(std::move(aabb));
 	auto node = std::make_unique<nifly::BSMultiBoundNode>();

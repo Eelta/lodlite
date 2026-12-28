@@ -4,7 +4,7 @@
 
 namespace lodlite::lod
 {
-	// TESObjectSTAT::Clone3D (sub_1402726A0 in skyrim euphoria's SkyrimSE.exe IDA database), single-pass branch:
+	// TESObjectSTAT::Clone3D (SkyrimSE.exe 1.6.1170 sub_1402726A0), single-pass branch:
 	//   params = (falloffScale, falloffBias, 1 / noiseUVScale, cos(DNAM max angle in degrees))
 	//   color  = (singlePassColor, 1)
 	//   snow   = material flags != 0

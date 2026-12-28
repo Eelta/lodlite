@@ -48,9 +48,11 @@ public:
 	// lighting: the shape has a lighting shader (only those get PBR slots; any shape can be deleted).
 	// Thread-safe; the first call parses the configs.
 	// surface: set to the config's PBR values when the slots are patched.
-	Result apply(std::array<std::string, 9>& slots, bool lighting, std::string_view meshPath, nif::Material::Pbr* surface = nullptr) const;
+	// probe: optional AssetSource (e.g. per-world TrackingAssetSource) used for texture existence checks.
+	Result apply(std::array<std::string, 9>& slots, bool lighting, std::string_view meshPath, nif::Material::Pbr* surface = nullptr,
+		const vfs::AssetSource* probe = nullptr) const;
 	// Every shape of a mesh; deleted shapes are removed. True when anything changed.
-	bool apply(std::vector<nif::Mesh>& meshes, std::string_view meshPath) const;
+	bool apply(std::vector<nif::Mesh>& meshes, std::string_view meshPath, const vfs::AssetSource* probe = nullptr) const;
 
 	size_t configFiles() const { return configPaths_.size(); }
 	size_t configs() const;  // config files parsed (after the first apply)

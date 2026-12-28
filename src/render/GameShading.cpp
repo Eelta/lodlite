@@ -248,6 +248,7 @@ std::vector<std::vector<LitImage>> ViewBaker::shade(const std::vector<nif::Mesh>
 		const Vec3 r = v.right();
 		const ViewCB vc{{r[0], r[1], r[2], 0}, {v.up[0], v.up[1], v.up[2], 0}, {v.dir[0], v.dir[1], v.dir[2], 0}, {rc.left, rc.right, rc.bottom, rc.top},
 			{rc.zNear, rc.zFar, 0, 0}};
+		std::lock_guard lock(g.contextMutex);
 		ctx->UpdateSubresource(s_->viewCb.Get(), 0, nullptr, &vc, 0, 0);
 
 		for (size_t pass = 0; pass < passes; ++pass) {

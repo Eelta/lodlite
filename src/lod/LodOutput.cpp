@@ -30,12 +30,12 @@ void markLodOutput(const fs::path& dir)
 	// A marked folder is left out of every later run's inputs, so only an empty folder (MO2's
 	// meta.ini aside) or one lodlite already wrote to may be marked: never overwrite or a real mod.
 	std::error_code ec;
-	if (!fs::is_directory(dir / kMarker.parent_path(), ec))
-		for (fs::directory_iterator it(dir, ec), end; !ec && it != end; it.increment(ec))
+	if (!fs::is_directory(winLongPath(dir / kMarker.parent_path()), ec))
+		for (fs::directory_iterator it(winLongPath(dir), ec), end; !ec && it != end; it.increment(ec))
 			if (it->path().filename() != "meta.ini")
 				throw std::runtime_error("--out " + pathU8(dir) + " holds other files and no lodlite output; use an empty or lodlite folder");
-	fs::create_directories(dir / kMarker.parent_path());
-	std::ofstream marker(dir / kMarker, std::ios::app);  // unmarked, our output would be read as input next run
+	fs::create_directories(winLongPath(dir / kMarker.parent_path()));
+	std::ofstream marker(winLongPath(dir / kMarker), std::ios::app);  // unmarked, our output would be read as input next run
 	finishFile(marker, dir / kMarker);
 }
 
@@ -43,8 +43,8 @@ bool isLodOutput(const fs::path& dir)
 {
 	std::error_code ec;
 	// one lookup for the many mod folders without a lodlite folder
-	return fs::is_directory(dir / kMarker.parent_path(), ec) &&
-		(fs::is_regular_file(dir / kMarker, ec) || fs::is_regular_file(dir / lodWorldsPath(), ec));
+	return fs::is_directory(winLongPath(dir / kMarker.parent_path()), ec) &&
+		(fs::is_regular_file(winLongPath(dir / kMarker), ec) || fs::is_regular_file(winLongPath(dir / lodWorldsPath()), ec));
 }
 
 vfs::Mo2Instance openInputs(const fs::path& instance, const std::string& profile, const fs::path& alsoSkip, std::vector<fs::path>* leftOut, const vfs::Mo2Overrides& overrides)
@@ -52,7 +52,7 @@ vfs::Mo2Instance openInputs(const fs::path& instance, const std::string& profile
 	// alsoSkip's folder name, case and a trailing separator aside: a cheap test before fs::equivalent
 	std::wstring skipName;
 	if (!alsoSkip.empty()) {
-		if (!fs::is_directory(alsoSkip))
+		if (!fs::is_directory(winLongPath(alsoSkip)))
 			throw std::runtime_error("not a folder: " + pathU8(alsoSkip));
 		skipName = lowerName(alsoSkip);
 	}

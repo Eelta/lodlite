@@ -266,6 +266,11 @@ namespace lodlite::lod
 					logger::error("loader: no Havok memory router on loader thread; background model loading disabled");
 					failed_.store(true, std::memory_order_release);
 					std::lock_guard lock(mutex_);
+					for (auto& job : jobs_) {
+						if (job.onReady) {
+							ready_.push_back({ CloneResult{}, std::move(job.req.model), job.req.base, false, {}, std::move(job.req.isLive), std::move(job.onReady) });
+						}
+					}
 					jobs_.clear();
 					return;
 				}
@@ -338,7 +343,9 @@ namespace lodlite::lod
 		if (!dh)
 			return 0;
 		const auto* file = dh->LookupModByName(a_plugin);
-		if (!file || (file->IsLight() ? file->GetSmallFileCompileIndex() : file->GetCompileIndex()) == 0xFF)
+		if (!file || file->GetCompileIndex() == 0xFF)
+			return 0;
+		if (file->IsLight() && file->GetSmallFileCompileIndex() == 0xFFFF)
 			return 0;
 		return file->IsLight() ? (file->GetPartialIndex() << 12) | (a_local & 0xFFF) : (file->GetPartialIndex() << 24) | (a_local & 0xFFFFFF);
 	}

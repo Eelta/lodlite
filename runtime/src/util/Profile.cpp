@@ -151,7 +151,7 @@ namespace lodlite::prof
 
 	void Init(bool a_enabled, double a_spikeThresholdMs)
 	{
-		g_spikeThresholdMs = std::clamp(a_spikeThresholdMs, 8.0, 250.0);
+		g_spikeThresholdMs = std::isfinite(a_spikeThresholdMs) ? std::clamp(a_spikeThresholdMs, 8.0, 250.0) : 25.0;
 		detail::g_enabled.store(a_enabled, std::memory_order_release);
 		if (a_enabled)
 			logger::info("prof: stutter profiler enabled (spike >= {:.1f} ms or lodlite >= {:.1f} ms, summary every 15s)", g_spikeThresholdMs, kLodliteSpikeMs);

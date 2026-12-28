@@ -25,7 +25,8 @@ namespace {
 		if (!parent)
 			return {};
 		MatTransform t = obj->transform;
-		for (NiNode* p = parent; nif.GetParentNode(p); p = nif.GetParentNode(p))
+		int depth = 0;
+		for (NiNode* p = parent; nif.GetParentNode(p) && depth < 64; p = nif.GetParentNode(p), ++depth)
 			t = p->transform.ComposeTransforms(t);
 		return t;
 	}
@@ -61,7 +62,8 @@ namespace {
 	bool hiddenInTree(const NifFile& nif, NiAVObject* obj)
 	{
 		auto& hdr = nif.GetHeader();
-		for (NiAVObject* o = obj; o; o = nif.GetParentNode(o)) {
+		int depth = 0;
+		for (NiAVObject* o = obj; o && depth < 64; o = nif.GetParentNode(o), ++depth) {
 			if (o->flags & 1)
 				return true;
 			if (auto* sw = dynamic_cast<NiSwitchNode*>(nif.GetParentNode(o))) {
@@ -240,10 +242,17 @@ std::optional<std::vector<Mesh>> readMeshes(const std::vector<uint8_t>& bytes, b
 		if (shape->HasVertexColors() && nif.GetColorsForShape(shape, colors) && colors.size() == verts.size())
 			for (auto& c : colors)
 				m.colors.push_back({c.r, c.g, c.b, c.a});
+		const size_t nv = m.positions.size();
+		auto finitePos = [&](uint32_t vi) {
+			const auto& p = m.positions[vi];
+			return std::isfinite(p[0]) && std::isfinite(p[1]) && std::isfinite(p[2]);
+		};
 		m.triangles.reserve(tris.size());
 		for (auto& tr : tris)
-			m.triangles.push_back({tr.p1, tr.p2, tr.p3});
-		out.push_back(std::move(m));
+			if (tr.p1 < nv && tr.p2 < nv && tr.p3 < nv && finitePos(tr.p1) && finitePos(tr.p2) && finitePos(tr.p3))
+				m.triangles.push_back({tr.p1, tr.p2, tr.p3});
+		if (!m.triangles.empty())
+			out.push_back(std::move(m));
 	}
 	return out;
 	} catch (...) {
@@ -266,17 +275,28 @@ std::vector<uint8_t> writeObjectLod(const std::vector<LodShape>& shapes, const s
 		if (s.diffuse.empty())
 			continue;  // invariant: never emit a BSShaderTextureSet with an empty diffuse slot
 		checkShapeSize("LOD shape '" + s.name + "'", s.positions.size(), s.triangles.size());
+		const float safeScale = safeDivScale(kScale);
 		std::vector<Vector3> verts, norms;
 		std::vector<Vector2> uvs;
 		std::vector<Triangle> tris;
 		Bounds box;
 		for (size_t i = 0; i < s.positions.size(); ++i) {
 			auto& p = s.positions[i];
-			verts.emplace_back((p[0] - corner[0]) / kScale, (p[1] - corner[1]) / kScale, (p[2] - corner[2]) / kScale);
-			box.add(p[0], p[1], p[2]);
-			auto& n = s.normals[i];
-			norms.emplace_back(n[0], n[1], n[2]);
-			uvs.emplace_back(s.uvs[i][0], s.uvs[i][1]);
+			const float hx = clampHalf((p[0] - corner[0]) / safeScale);
+			const float hy = clampHalf((p[1] - corner[1]) / safeScale);
+			const float hz = clampHalf((p[2] - corner[2]) / safeScale);
+			verts.emplace_back(hx, hy, hz);
+			box.add(corner[0] + hx * safeScale, corner[1] + hy * safeScale, corner[2] + hz * safeScale);
+			if (i < s.normals.size()) {
+				auto& n = s.normals[i];
+				norms.emplace_back(n[0], n[1], n[2]);
+			} else {
+				norms.emplace_back(0.0f, 0.0f, 1.0f);
+			}
+			if (i < s.uvs.size())
+				uvs.emplace_back(clampHalf(s.uvs[i][0]), clampHalf(s.uvs[i][1]));
+			else
+				uvs.emplace_back(0.0f, 0.0f);
 		}
 		// Triangles ordered by segment; each segment is a contiguous index range.
 		segmentCount = std::max(segmentCount, 1u);
@@ -298,14 +318,16 @@ std::vector<uint8_t> writeObjectLod(const std::vector<LodShape>& shapes, const s
 				shape->vertData[i].colorData[c] = static_cast<uint8_t>(std::clamp(s.colors[i][c], 0.0f, 1.0f) * 255.0f + 0.5f);
 		shape->name.get() = s.largeRef ? s.name + "-LargeRef" : s.name;
 		shape->flags = 0xE;
-		shape->transform.scale = kScale;
+		shape->transform.scale = safeScale;
 		shape->transform.translation = Vector3(corner[0], corner[1], corner[2]);
 		if (s.boundsPad > 0) {
 			auto sphere = shape->GetBounds();
-			sphere.radius += s.boundsPad / kScale;  // shape space
+			sphere.radius += s.boundsPad / safeScale;  // shape space
 			shape->SetBounds(sphere);
-			box.add(box.lo.x - s.boundsPad, box.lo.y - s.boundsPad, box.lo.z - s.boundsPad);
-			box.add(box.hi.x + s.boundsPad, box.hi.y + s.boundsPad, box.hi.z + s.boundsPad);
+			if (!box.empty()) {
+				box.add(box.lo.x - s.boundsPad, box.lo.y - s.boundsPad, box.lo.z - s.boundsPad);
+				box.add(box.hi.x + s.boundsPad, box.hi.y + s.boundsPad, box.hi.z + s.boundsPad);
+			}
 		}
 		shape->SetSegments(segs);
 
@@ -374,9 +396,16 @@ std::vector<uint8_t> writeStaticModel(const std::vector<LodShape>& shapes, const
 		for (size_t i = 0; i < s.positions.size(); ++i) {
 			auto& p = s.positions[i];
 			verts.emplace_back(p[0] - origin[0], p[1] - origin[1], p[2] - origin[2]);
-			auto& n = s.normals[i];
-			norms.emplace_back(n[0], n[1], n[2]);
-			uvs.emplace_back(s.uvs[i][0], s.uvs[i][1]);
+			if (i < s.normals.size()) {
+				auto& n = s.normals[i];
+				norms.emplace_back(n[0], n[1], n[2]);
+			} else {
+				norms.emplace_back(0.0f, 0.0f, 1.0f);
+			}
+			if (i < s.uvs.size())
+				uvs.emplace_back(s.uvs[i][0], s.uvs[i][1]);
+			else
+				uvs.emplace_back(0.0f, 0.0f);
 		}
 		for (auto& t : s.triangles)
 			tris.emplace_back(static_cast<uint16_t>(t[0]), static_cast<uint16_t>(t[1]), static_cast<uint16_t>(t[2]));

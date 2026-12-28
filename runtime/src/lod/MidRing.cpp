@@ -287,6 +287,11 @@ namespace lodlite::lod
 			void OnCloneReady(std::uint64_t a_cell, std::uint32_t a_gen, std::size_t a_index, const std::string& a_model, CloneResult a_res)
 			{
 				const auto t0 = Clock::now();
+				RE::NiNode* root = Root();
+				std::lock_guard state(stateMutex_);
+				const auto it = cells_.find(a_cell);
+				if (it == cells_.end() || it->second.generation != a_gen)
+					return;  // the cell left meanwhile
 				++stats_.models;
 				if (a_res.material == DirectionalMaterial::kApplied)
 					++stats_.materials;
@@ -294,17 +299,11 @@ namespace lodlite::lod
 					++stats_.swaps;
 				stats_.loadMs += a_res.loadMs;
 				stats_.longestLoadMs = std::max(stats_.longestLoadMs, a_res.loadMs);
-
-				RE::NiNode* root = Root();
-				std::lock_guard state(stateMutex_);
-				const auto it = cells_.find(a_cell);
-				if (it == cells_.end() || it->second.generation != a_gen)
-					return;  // the cell left meanwhile
 				auto& cell = it->second;
 				--cell.pending;
 				if (!a_res.node || !root) {
 					++cell.failed;
-					if (unloadable_.insert(a_model).second)
+					if (!a_res.node && unloadable_.insert(a_model).second)
 						logger::warn("ring: {},{}: cannot load meshes\\{} (LOD stays drawn in cells using it; logged once per model)", cell.x, cell.y, a_model);
 					return;
 				}

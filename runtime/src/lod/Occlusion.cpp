@@ -13,6 +13,7 @@
 #include <cstring>
 #include <format>
 #include <fstream>
+#include <limits>
 #include <memory>
 #include <shared_mutex>
 #include <string>
@@ -106,7 +107,7 @@ namespace lodlite::lod
 
 				bool ok = false;
 				int topLevel = 0;
-				if (rootSize >= 4 && rootSize <= 512 && std::has_single_bit(rootSize) &&
+				if (rootSize >= 4 && rootSize <= 1024 && std::has_single_bit(rootSize) &&
 					nodeSize >= 4 && nodeSize < rootSize && std::has_single_bit(nodeSize)) {
 					topLevel = std::countr_zero(rootSize) - 2;
 					const int nodeLevel = std::countr_zero(nodeSize) - 2;
@@ -139,10 +140,12 @@ namespace lodlite::lod
 
 			bool test(std::int32_t a_cx, std::int32_t a_cy, std::uint32_t a_bit) const noexcept
 			{
-				if (a_cx < minX || a_cx >= minX + width || a_cy < minY || a_cy >= minY + height)
+				const std::int64_t cx = a_cx, cy = a_cy;
+				const std::int64_t x0 = minX, y0 = minY;
+				if (cx < x0 || cx >= x0 + width || cy < y0 || cy >= y0 + height)
 					return true;
-				const auto ix = static_cast<std::size_t>(a_cx - minX);
-				const auto iy = static_cast<std::size_t>(a_cy - minY);
+				const auto ix = static_cast<std::size_t>(cx - x0);
+				const auto iy = static_cast<std::size_t>(cy - y0);
 				const std::int32_t slot = index[iy * static_cast<std::size_t>(width) + ix];
 				if (slot < 0 || a_bit >= nodeCount)
 					return true;
@@ -196,7 +199,12 @@ namespace lodlite::lod
 					logger::info("occlusion: no {} (using vanilla TVDT)", path);
 					return nullptr;
 				}
-				const auto fileSize = static_cast<std::uint64_t>(in.tellg());
+				const auto endPos = in.tellg();
+				if (endPos < 0) {
+					logger::warn("occlusion: unreadable size for {} (using vanilla TVDT)", path);
+					return nullptr;
+				}
+				const auto fileSize = static_cast<std::uint64_t>(endPos);
 				in.seekg(0, std::ios::beg);
 				TvdtFileHeader hdr{};
 				if (fileSize < sizeof(hdr) || !in.read(reinterpret_cast<char*>(&hdr), sizeof(hdr))) {
@@ -208,7 +216,8 @@ namespace lodlite::lod
 					return nullptr;
 				}
 				if (hdr.width <= 0 || hdr.height <= 0 || hdr.bytesPerCell == 0 || hdr.nodeCount == 0 ||
-					hdr.nodeCount > hdr.bytesPerCell * 8u) {
+					hdr.nodeCount > static_cast<std::uint64_t>(hdr.bytesPerCell) * 8ull ||
+					hdr.cellCount > static_cast<std::uint32_t>(std::numeric_limits<std::int32_t>::max())) {
 					logger::warn("occlusion: invalid geometry in {} (using vanilla TVDT)", path);
 					return nullptr;
 				}
@@ -267,6 +276,8 @@ namespace lodlite::lod
 		std::uint8_t checkVisibility(std::byte* a_node, RE::TESObjectCELL* a_cell, std::uint8_t a_exact,
 			const REL::Relocation<CheckVisFn>& a_orig)
 		{
+			if (!s_installed)
+				return a_orig(a_node, a_cell, a_exact);
 			prof::Scope profScope(prof::Bucket::kOcclusion);
 			// Skyrim's native occlusion bypass gates:
 			//   bEnableOcclusion (SE 508303, AE 379910): cleared while World Map is open, reset to 1 on close.
@@ -278,7 +289,7 @@ namespace lodlite::lod
 			if (!a_node || !a_cell)
 				return a_orig(a_node, a_cell, a_exact);
 			auto* manager = *reinterpret_cast<std::byte* const*>(a_node);
-			auto* world = manager ? engine::TerrainWorld(manager) : nullptr;
+			auto* world = manager ? ResolveLodWorld(engine::TerrainWorld(manager)) : nullptr;
 			const TvdtTable* table = world ? s_store.get(world) : nullptr;
 			if (!table)
 				return a_orig(a_node, a_cell, a_exact);
@@ -327,8 +338,8 @@ namespace lodlite::lod
 			return true;
 		const std::ptrdiff_t preloadHint = REL::Module::IsSE() ? 0x49 : 0x117;
 		const std::ptrdiff_t showHint = REL::Module::IsSE() ? 0x5B : 0x129;
-		const bool h0 = engine::HookCall<CheckVisPreload>(REL::RelocationID(31048, 31835), REL::RelocationID(31073, 31865), 0x340, 0, preloadHint, "occlusion preload");
-		const bool h1 = engine::HookCall<CheckVisShow>(REL::RelocationID(31048, 31835), REL::RelocationID(31073, 31865), 0x340, 1, showHint, "occlusion visibility");
+		const bool h0 = engine::HookCall<CheckVisPreload>(REL::RelocationID(31048, 31835), REL::RelocationID(31073, 31865), 0x340, 0, preloadHint, "occlusion preload", 2);
+		const bool h1 = engine::HookCall<CheckVisShow>(REL::RelocationID(31048, 31835), REL::RelocationID(31073, 31865), 0x340, 1, showHint, "occlusion visibility", 2);
 		s_installed = h0 && h1;
 		if (s_installed)
 			logger::info("occlusion: hooked BGSTerrainNode::CheckVisibility (clone culling {})", s_cullClones ? "enabled" : "disabled");

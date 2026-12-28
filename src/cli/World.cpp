@@ -307,7 +307,9 @@ namespace {
 			secondsSince(t0));
 
 			buildTerrain(world, worldId, terrain, settings, tracker);
-			lod::writeWorldLodDeps(a.out, world, tracker.snapshot(), cfg.levels.size() < 3, pbr.get());
+			const bool reusedChunks = std::ranges::any_of(st.levels, [](const auto& kv) { return kv.second.unchanged > 0; });
+			const bool mergeDeps = cfg.levels.size() < 3 || (!a.force && reusedChunks);
+			lod::writeWorldLodDeps(a.out, world, tracker.snapshot(), mergeDeps, pbr.get());
 			lod::markWorldLodCurrent(a.out, world, inputsKey, &worldParts);  // every output written: the next run with these inputs has nothing to do
 			std::println("stand-ins: {} models written this run, {} cells in {} ({}){}", st.standInCells, st.standInListCells, lod::standInListPath(world),
 				st.standInListWritten ? "written" : "unchanged", st.standInPluginRemoved ? "; lodlite.esp of an older build deleted (the SKSE plugin attaches them now)" : "");
@@ -380,6 +382,21 @@ namespace {
 		double seconds() const { return secondsSince(t0); }
 		bool modifiedOutputs() const { return builtAny_ || removedAny_; }
 
+		// If another world updated lod.forms mid-run (changing pluginKey), re-stamp worlds that
+		// already passed checkReasons() in this run so they do not spuriously rebuild next launch.
+		void refreshUpToDateMarks(const std::vector<std::string>& worlds, const std::vector<std::string>& reasons) const
+		{
+			if (!formsUpdated_ || a.force || !a.compare.empty())
+				return;
+			for (size_t i = 0; i < worlds.size(); ++i) {
+				if (!reasons[i].empty())
+					continue;
+				const auto wp = keyPartsForWorld(worlds[i]);
+				const uint64_t wk = lod::worldLodInputsKey(lod::worldLodSharedKey(wp), worlds[i]);
+				lod::markWorldLodCurrent(a.out, worlds[i], wk, &wp);
+			}
+		}
+
 	private:
 		struct Parts {
 			esp::LoadOrder lo;
@@ -421,6 +438,7 @@ namespace {
 						pluginKey.changedByWorld = std::move(prevChangedByWorld);
 					sharedKeyParts.plugins = pluginKey.key;
 					sharedKey = lod::worldLodSharedKey(sharedKeyParts);
+					formsUpdated_ = true;
 					if (a.world == "all" && !lastWorlds_.empty())
 						lod::saveLodWorlds(a.out, lod::lodWorldsKey(assets, names, pluginKey.key, a.excludeWorlds), lastWorlds_);
 				}
@@ -464,6 +482,7 @@ namespace {
 		uint64_t sharedKey = 0;  // inputs every world's key starts from (lod::worldLodSharedKey)
 		bool builtAny_ = false;
 		bool removedAny_ = false;
+		bool formsUpdated_ = false;
 		std::vector<std::string> lastWorlds_;
 		std::unique_ptr<Parts> parts_;
 	};
@@ -491,6 +510,8 @@ int worldLod(const Args& a)
 	int failed = 0;
 	for (size_t i = 0; i < worlds.size(); ++i)
 		failed += run.build(worlds[i], worlds.size() > 1, reasons[i]);
+	if (!failed)
+		run.refreshUpToDateMarks(worlds, reasons);
 	if (run.modifiedOutputs()) {
 		if (const auto un = lod::removeUnusedLodTextures(a.out); un.pbr || un.texGen || un.tiling || un.opaqueTiling)
 			std::println("LOD textures no chunk points at any more: {} PBR albedo copies, {} stitched textures, {} tiling copies, {} opaque tiling copies removed",

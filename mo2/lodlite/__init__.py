@@ -20,10 +20,26 @@ try:
     from PyQt6.QtCore import QEventLoop, QProcess, Qt
     from PyQt6.QtGui import QIcon
     from PyQt6.QtWidgets import QApplication, QMessageBox, QProgressDialog
+    _ACCEPT_ROLE = QMessageBox.ButtonRole.AcceptRole
+    _ACTION_ROLE = QMessageBox.ButtonRole.ActionRole
+    _BTN_CANCEL = QMessageBox.StandardButton.Cancel
+    _BTN_YES = QMessageBox.StandardButton.Yes
+    _APP_MODAL = Qt.WindowModality.ApplicationModal
+    _MERGED_CHANNELS = QProcess.ProcessChannelMode.MergedChannels
+    _NOT_RUNNING = QProcess.ProcessState.NotRunning
+    _NORMAL_EXIT = QProcess.ExitStatus.NormalExit
 except ImportError:  # MO2 before 2.5
     from PyQt5.QtCore import QEventLoop, QProcess, Qt
     from PyQt5.QtGui import QIcon
     from PyQt5.QtWidgets import QApplication, QMessageBox, QProgressDialog
+    _ACCEPT_ROLE = QMessageBox.AcceptRole
+    _ACTION_ROLE = QMessageBox.ActionRole
+    _BTN_CANCEL = QMessageBox.Cancel
+    _BTN_YES = QMessageBox.Yes
+    _APP_MODAL = Qt.ApplicationModal
+    _MERGED_CHANNELS = QProcess.MergedChannels
+    _NOT_RUNNING = QProcess.NotRunning
+    _NORMAL_EXIT = QProcess.NormalExit
 
 
 class Progress:
@@ -63,6 +79,7 @@ class Lodlite(mobase.IPluginTool):
         self._org = None
         self._window = None
         self._warned_preflight = False
+        self._running = False
 
     def init(self, organizer: mobase.IOrganizer) -> bool:
         self._org = organizer
@@ -80,7 +97,7 @@ class Lodlite(mobase.IPluginTool):
         return "Updates lodlite's distant LOD from the load order before the game starts (and from the Tools menu)."
 
     def version(self) -> mobase.VersionInfo:
-        return mobase.VersionInfo(0, 9, 0, mobase.ReleaseType.ALPHA)
+        return mobase.VersionInfo(0, 9, 1, mobase.ReleaseType.ALPHA)
 
     def displayName(self) -> str:
         return "lodlite: Update LOD"
@@ -133,7 +150,9 @@ class Lodlite(mobase.IPluginTool):
 
     def display(self) -> None:
         """Tools menu action: manual incremental or forced LOD update without launching the game."""
-        mod = str(self._setting("output_mod"))
+        if self._running:
+            return
+        mod = str(self._setting("output_mod") or "").strip() or "lodlite - Output"
         mods = self._org.modList()
         state = mods.state(mod)
         if (state & mobase.ModState.EXISTS) and not (state & mobase.ModState.ACTIVE):
@@ -147,24 +166,28 @@ class Lodlite(mobase.IPluginTool):
         box.setWindowTitle("lodlite")
         box.setText(f'Update distant LOD into "{mod}" for profile "{self._org.profileName()}"?')
         box.setInformativeText("Incremental checks only changed inputs (~1.5 s if unchanged). Force rechecks every chunk.")
-        btn_inc = box.addButton("Incremental Update", QMessageBox.ButtonRole.AcceptRole)
-        btn_force = box.addButton("Force Recheck (--force 1)", QMessageBox.ButtonRole.ActionRole)
-        box.addButton(QMessageBox.StandardButton.Cancel)
+        btn_inc = box.addButton("Incremental Update", _ACCEPT_ROLE)
+        btn_force = box.addButton("Force Recheck (--force 1)", _ACTION_ROLE)
+        box.addButton(_BTN_CANCEL)
         box.exec()
         clicked = box.clickedButton()
         if clicked not in (btn_inc, btn_force):
             return
-        if not self._ensure_output_mod(mod):
+        mod = self._ensure_output_mod(mod)
+        if not mod:
             return
         self._preflight(mod, force_warn=True)
         self._run_cli(mod, force=(clicked == btn_force), for_launch=False)
 
     def _about_to_run(self, app: str) -> bool:
+        if self._running:
+            return True
         programs = {p.strip().lower() for p in str(self._setting("executables")).split(";") if p.strip()}
         if Path(app).name.lower() not in programs:
             return True
-        mod = str(self._setting("output_mod"))
-        if not self._ensure_output_mod(mod):
+        mod = str(self._setting("output_mod") or "").strip() or "lodlite - Output"
+        mod = self._ensure_output_mod(mod)
+        if not mod:
             return True
         self._preflight(mod, force_warn=False)
         return self._run_cli(mod, force=False, for_launch=True)
@@ -172,9 +195,10 @@ class Lodlite(mobase.IPluginTool):
     def _has_runtime_dll(self, runtime_mod: str) -> bool:
         """True if lodlite.dll is active under the configured runtime_mod, any enabled mod, overwrite, or Data."""
         mods = self._org.modList()
-        if runtime_mod and (mods.state(runtime_mod) & mobase.ModState.ACTIVE):
-            return True
         mods_root = Path(self._org.modsPath()) if self._org.modsPath() else None
+        if runtime_mod and (mods.state(runtime_mod) & mobase.ModState.ACTIVE):
+            if mods_root is None or (mods_root / runtime_mod / "SKSE" / "Plugins" / "lodlite.dll").is_file():
+                return True
         if mods_root is not None:
             for m in mods.allMods():
                 if not (mods.state(m) & mobase.ModState.ACTIVE):
@@ -224,24 +248,33 @@ class Lodlite(mobase.IPluginTool):
             self._warned_preflight = True
             QMessageBox.warning(self._parent(), "lodlite preflight", "\n".join(warnings))
 
-    def _ensure_output_mod(self, mod: str) -> bool:
+    def _ensure_output_mod(self, mod: str) -> str:
         """The output mod exists, is enabled and wins over every other mod (other LOD outputs, the
-        game's own LOD); False when it is disabled, which is how lodlite is switched off. MO2 writes modlist.txt and maps the
-        folders after this callback, so a mod made here is in the game's Data at this start."""
+        game's own LOD); returns the active mod name, or '' when disabled/creation failed. MO2 writes
+        modlist.txt and maps the folders after this callback, so a mod made here is in Data at this start."""
         mods = self._org.modList()
         state = mods.state(mod)
         if not state & mobase.ModState.EXISTS:
-            if self._org.createMod(mobase.GuessedString(mod)) is None:
+            created = self._org.createMod(mobase.GuessedString(mod))
+            if created is None:
                 QMessageBox.warning(self._parent(), "lodlite", f'LOD not updated: MO2 could not create the mod "{mod}".')
-                return False
+                return ""
+            if hasattr(created, "name") and created.name():
+                mod = created.name()
             self._org.refresh(True)  # registers the new mod with the profile
             mods.setActive(mod, True)
-            mods.setPriority(mod, max(mods.priority(m) for m in mods.allMods()))
+            all_mods = mods.allMods()
+            if all_mods:
+                mods.setPriority(mod, max(mods.priority(m) for m in all_mods))
             self._org.refresh(True)  # writes modlist.txt now
         elif not state & mobase.ModState.ACTIVE:
-            return False  # the mod's checkbox is the on/off switch: disabled = no lodlite LOD, no build
-        (Path(self._org.modsPath()) / mod).mkdir(parents=True, exist_ok=True)  # deleted outside MO2
-        return True
+            return ""  # the mod's checkbox is the on/off switch: disabled = no lodlite LOD, no build
+        try:
+            (Path(self._org.modsPath()) / mod).mkdir(parents=True, exist_ok=True)  # deleted outside MO2
+        except OSError as exc:
+            QMessageBox.warning(self._parent(), "lodlite", f'LOD not updated: cannot access output mod folder "{mod}" ({exc}).')
+            return ""
+        return mod
 
     def _cleanup_tmp_files(self, out_dir: Path) -> None:
         """Sweeps any orphaned *.tmp files left by a previously killed build."""
@@ -306,77 +339,114 @@ class Lodlite(mobase.IPluginTool):
         return self._build(cli, args, out_dir, Path(self._org.basePath()) / "logs" / "lodlite.log", for_launch)
 
     def _build(self, cli: Path, args: List[str], out_dir: Path, log: Path, for_launch: bool) -> bool:
-        dialog = QProgressDialog("Checking distant LOD...", "Skip" if for_launch else "Cancel", 0, 0, self._parent())
-        dialog.setWindowTitle("lodlite: checking distant LOD")
-        dialog.setWindowModality(Qt.WindowModality.ApplicationModal)
-        dialog.setMinimumDuration(3000 if for_launch else 0)  # avoids flashing on a ~1.5-2.5 s up-to-date launch
-        dialog.setMinimumWidth(560)
-        progress = Progress()
-        lines: List[str] = []
-        pending = [b""]
-        process = QProcess()
-        process.setProcessChannelMode(QProcess.ProcessChannelMode.MergedChannels)
-        process.setWorkingDirectory(str(cli.parent))
-        loop = QEventLoop()
-
-        def read():
-            data = pending[0] + bytes(process.readAllStandardOutput())
-            parts = data.split(b"\n")
-            pending[0] = parts.pop()
-            for raw in parts:
-                line = raw.decode("utf-8", "replace").rstrip()
-                if line:
-                    lines.append(line)
-                    progress.feed(line)
-            if lines:
-                if progress.building:
-                    dialog.setWindowTitle("lodlite: updating distant LOD")
-                dialog.setMaximum(progress.total)
-                dialog.setValue(min(progress.done, progress.total))
-                dialog.setLabelText(progress.label(lines[-1]))
-
-        process.readyReadStandardOutput.connect(read)
-        process.finished.connect(loop.quit)
-        dialog.canceled.connect(process.kill)
-        started = time.time()
-        process.start(str(cli), args)
-        if not process.waitForStarted(10000):
-            dialog.close()
-            QMessageBox.warning(self._parent(), "lodlite", f"LOD not updated: {cli} did not start ({process.errorString()}).")
-            return True
-        if process.state() != QProcess.ProcessState.NotRunning:
-            loop.exec()
-        read()
-        if pending[0]:
-            lines.append(pending[0].decode("utf-8", "replace").rstrip())
-        skipped = dialog.wasCanceled()
-        dialog.close()
-        code = process.exitCode() if process.exitStatus() == QProcess.ExitStatus.NormalExit else -1
-        elapsed = time.time() - started
-        if skipped or code != 0:
-            self._cleanup_tmp_files(out_dir)
+        self._running = True
+        log_fp = None
         try:
-            log.parent.mkdir(parents=True, exist_ok=True)
-            with open(log, "w", encoding="utf-8") as f:
-                f.write(f"lodlite {time.strftime('%Y-%m-%d %H:%M:%S')}: {subprocess.list2cmdline([str(cli), *args])}\n")
-                f.writelines(line + "\n" for line in lines)
-                f.write(f"{'skipped by the user' if skipped else f'exit {code}'} after {elapsed:.1f} s\n")
-        except OSError:
-            pass
-        if skipped:  # the game starts with the LOD as far as it got; the next start finishes it
+            try:
+                log.parent.mkdir(parents=True, exist_ok=True)
+                if log.is_file():
+                    prev = log.with_name("lodlite.prev.log")
+                    try:
+                        log.replace(prev)
+                    except OSError:
+                        pass
+                log_fp = open(log, "w", encoding="utf-8")
+                log_fp.write(f"lodlite {time.strftime('%Y-%m-%d %H:%M:%S')}: {subprocess.list2cmdline([str(cli), *args])}\n")
+                log_fp.flush()
+            except OSError:
+                log_fp = None
+
+            dialog = QProgressDialog("Checking distant LOD...", "Skip" if for_launch else "Cancel", 0, 0, self._parent())
+            dialog.setWindowTitle("lodlite: checking distant LOD")
+            dialog.setWindowModality(_APP_MODAL)
+            dialog.setAutoClose(False)
+            dialog.setAutoReset(False)
+            dialog.setMinimumDuration(3000 if for_launch else 0)  # avoids flashing on a ~1.5-2.5 s up-to-date launch
+            dialog.setMinimumWidth(560)
+            progress = Progress()
+            lines: List[str] = []
+            pending = [b""]
+            process = QProcess()
+            process.setProcessChannelMode(_MERGED_CHANNELS)
+            process.setWorkingDirectory(str(cli.parent))
+            loop = QEventLoop()
+
+            def emit_line(line: str):
+                lines.append(line)
+                progress.feed(line)
+                if log_fp is not None:
+                    try:
+                        log_fp.write(line + "\n")
+                        log_fp.flush()
+                    except OSError:
+                        pass
+
+            def read():
+                data = pending[0] + bytes(process.readAllStandardOutput())
+                parts = data.split(b"\n")
+                pending[0] = parts.pop()
+                for raw in parts:
+                    line = raw.decode("utf-8", "replace").rstrip()
+                    if line:
+                        emit_line(line)
+                if lines:
+                    if progress.building:
+                        dialog.setWindowTitle("lodlite: updating distant LOD")
+                    dialog.setMaximum(progress.total)
+                    dialog.setValue(min(progress.done, progress.total))
+                    dialog.setLabelText(progress.label(lines[-1]))
+
+            process.readyReadStandardOutput.connect(read)
+            process.finished.connect(loop.quit)
+            dialog.canceled.connect(process.kill)
+            started = time.time()
+            process.start(str(cli), args)
+            if not process.waitForStarted(10000):
+                dialog.close()
+                dialog.deleteLater()
+                QMessageBox.warning(self._parent(), "lodlite", f"LOD not updated: {cli} did not start ({process.errorString()}).")
+                return True
+            if process.state() != _NOT_RUNNING:
+                loop.exec()
+            read()
+            if pending[0]:
+                tail_line = pending[0].decode("utf-8", "replace").rstrip()
+                if tail_line:
+                    emit_line(tail_line)
+            skipped = dialog.wasCanceled()
+            dialog.close()
+            dialog.deleteLater()
+            code = process.exitCode() if process.exitStatus() == _NORMAL_EXIT else -1
+            elapsed = time.time() - started
+            if skipped or code != 0:
+                self._cleanup_tmp_files(out_dir)
+            if log_fp is not None:
+                try:
+                    log_fp.write(f"{'skipped by the user' if skipped else f'exit {code}'} after {elapsed:.1f} s\n")
+                    log_fp.flush()
+                except OSError:
+                    pass
+            if skipped:  # the game starts with the LOD as far as it got; the next start finishes it
+                return True
+            if code != 0:
+                tail = "\n".join(lines[-8:])
+                if for_launch:
+                    answer = QMessageBox.question(self._parent(), "lodlite",
+                                                  f"The LOD update failed (exit {code}).\n\n{tail}\n\nLog: {log}\n\nStart the game anyway?")
+                    return answer == _BTN_YES
+                QMessageBox.warning(self._parent(), "lodlite", f"The LOD update failed (exit {code}).\n\n{tail}\n\nLog: {log}")
+                return False
+            if not for_launch:
+                tail = lines[-1] if lines else "Done."
+                QMessageBox.information(self._parent(), "lodlite", f"LOD update finished in {elapsed:.1f} s.\n\n{tail}\n\nLog: {log}")
             return True
-        if code != 0:
-            tail = "\n".join(lines[-8:])
-            if for_launch:
-                answer = QMessageBox.question(self._parent(), "lodlite",
-                                              f"The LOD update failed (exit {code}).\n\n{tail}\n\nLog: {log}\n\nStart the game anyway?")
-                return answer == QMessageBox.StandardButton.Yes
-            QMessageBox.warning(self._parent(), "lodlite", f"The LOD update failed (exit {code}).\n\n{tail}\n\nLog: {log}")
-            return False
-        if not for_launch:
-            tail = lines[-1] if lines else "Done."
-            QMessageBox.information(self._parent(), "lodlite", f"LOD update finished in {elapsed:.1f} s.\n\n{tail}\n\nLog: {log}")
-        return True
+        finally:
+            if log_fp is not None:
+                try:
+                    log_fp.close()
+                except OSError:
+                    pass
+            self._running = False
 
 
 def createPlugin() -> mobase.IPlugin:

@@ -409,12 +409,11 @@ namespace {
 									regs.push_back(g);
 					}
 				});
-				if (hasGrid)
+				if (hasGrid) {
 					cellGrid[r.formId] = {cx, cy};
-				if (hasGrid && loc)
 					out.cellLocs.push_back({world, cx, cy, loc});
-				if (hasGrid && hasXclr)
 					out.cellRegs.push_back({world, cx, cy, std::move(regs)});
+				}
 			} else if (ctx.world && r.type == sig("NAVM") && ctx.cell) {
 				const uint32_t world = global(ctx.world);
 				const uint32_t id = global(r.formId);
@@ -477,52 +476,70 @@ namespace {
 				byId.emplace(id, &p);
 		enum class State : uint8_t { Pending, Visiting, Done };
 		std::unordered_map<uint32_t, State> state;
-		auto resolve = [&](auto& self, uint32_t id, Placement& p) -> bool {
-			auto& s = state[id];
-			if (s == State::Done)
-				return p.startsDisabled;
-			const bool own = (p.flags & RecFlag::InitiallyDisabled) != 0;
-			if (s == State::Visiting)  // a cycle: fall back to the ref's own flag
-				return own;
-			s = State::Visiting;
-			bool disabled = own;
-			bool switchable = questRefs.contains(id);
-			p.questControlled = switchable;
-			uint32_t rootParent = 0;
-			bool rootOpposite = false;
-			if (p.enableParent && p.enableParent != id) {
-				const bool opp = (p.enableParentFlags & 1) != 0;
-				bool parentDisabled = false;
-				if (p.enableParent == kPlayerRef) {
-					parentDisabled = false;
-					// Player is always enabled; only questControlled makes this switchable.
-				} else if (auto it = byId.find(p.enableParent); it != byId.end()) {
-					parentDisabled = self(self, it->first, *it->second);
-					switchable = true;
-					if (it->second->rootEnableParent) {
-						rootParent = it->second->rootEnableParent;
-						rootOpposite = it->second->rootEnableOpposite ^ opp;
+		std::vector<std::pair<uint32_t, Placement*>> stack;
+		for (auto& [startId, startP] : byId) {
+			if (state[startId] == State::Done)
+				continue;
+			stack.clear();
+			uint32_t curId = startId;
+			Placement* curP = startP;
+			for (;;) {
+				auto& s = state[curId];
+				if (s == State::Done || s == State::Visiting)
+					break;
+				s = State::Visiting;
+				stack.emplace_back(curId, curP);
+				const uint32_t parentId = curP->enableParent;
+				if (!parentId || parentId == curId || parentId == kPlayerRef)
+					break;
+				const auto it = byId.find(parentId);
+				if (it == byId.end())
+					break;
+				curId = it->first;
+				curP = it->second;
+			}
+			for (size_t i = stack.size(); i-- > 0;) {
+				const uint32_t id = stack[i].first;
+				Placement& p = *stack[i].second;
+				const bool own = (p.flags & RecFlag::InitiallyDisabled) != 0;
+				bool disabled = own;
+				bool switchable = questRefs.contains(id);
+				p.questControlled = switchable;
+				uint32_t rootParent = 0;
+				bool rootOpposite = false;
+				if (p.enableParent && p.enableParent != id) {
+					const bool opp = (p.enableParentFlags & 1) != 0;
+					bool parentDisabled = false;
+					if (p.enableParent == kPlayerRef) {
+						parentDisabled = false;
+						// Player is always enabled; only questControlled makes this switchable.
+					} else if (auto it = byId.find(p.enableParent); it != byId.end()) {
+						const State ps = state[it->first];
+						parentDisabled = ps == State::Done ? it->second->startsDisabled
+							: ((it->second->flags & RecFlag::InitiallyDisabled) != 0);
+						switchable = true;
+						if (ps == State::Done && it->second->rootEnableParent) {
+							rootParent = it->second->rootEnableParent;
+							rootOpposite = it->second->rootEnableOpposite ^ opp;
+						} else {
+							rootParent = p.enableParent;
+							rootOpposite = opp;
+						}
 					} else {
+						switchable = true;
 						rootParent = p.enableParent;
 						rootOpposite = opp;
 					}
-				} else {
-					switchable = true;
-					rootParent = p.enableParent;
-					rootOpposite = opp;
+					if (!own)
+						disabled = opp ? !parentDisabled : parentDisabled;
 				}
-				if (!own)
-					disabled = opp ? !parentDisabled : parentDisabled;
+				p.startsDisabled = disabled;
+				p.switchable = switchable;
+				p.rootEnableParent = rootParent;
+				p.rootEnableOpposite = rootOpposite;
+				state[id] = State::Done;
 			}
-			p.startsDisabled = disabled;
-			p.switchable = switchable;
-			p.rootEnableParent = rootParent;
-			p.rootEnableOpposite = rootOpposite;
-			state[id] = State::Done;
-			return disabled;
-		};
-		for (auto& [id, p] : byId)
-			resolve(resolve, id, *p);
+		}
 	}
 }
 
@@ -592,11 +609,17 @@ WorldModel build(const LoadOrder& lo, BuildStats* stats)
 		}
 		for (auto& cl : d.cellLocs) {
 			const uint64_t ck = (uint64_t{static_cast<uint32_t>(cl.x)} << 32) | static_cast<uint32_t>(cl.y);
-			m.worlds[cl.world].cellLocations[ck] = cl.location;
+			if (cl.location)
+				m.worlds[cl.world].cellLocations[ck] = cl.location;
+			else
+				m.worlds[cl.world].cellLocations.erase(ck);
 		}
 		for (auto& cr : d.cellRegs) {
 			const uint64_t ck = (uint64_t{static_cast<uint32_t>(cr.x)} << 32) | static_cast<uint32_t>(cr.y);
-			m.worlds[cr.world].cellRegions[ck] = std::move(cr.regions);
+			if (!cr.regions.empty())
+				m.worlds[cr.world].cellRegions[ck] = std::move(cr.regions);
+			else
+				m.worlds[cr.world].cellRegions.erase(ck);
 		}
 		for (auto& cn : d.cellNavms) {
 			if (cn.deleted) {

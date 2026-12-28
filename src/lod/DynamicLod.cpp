@@ -308,6 +308,11 @@ DynamicSelection collectDynamicRefs(const world::WorldModel& model, const world:
 		if (!isCand && !isLight)
 			continue;
 
+		// Pure InitiallyDisabled refs with no enable parent and no quest reference are permanently
+		// mod-disabled (standard UDR-safe removal pattern): omit from night-glow and dynamic LOD.
+		if (r.startsDisabled && !r.switchable)
+			continue;
+
 		const auto dynLod = findDynForBase(base);
 		const auto glowLod = isCand ? findGlowForBase(base) : std::nullopt;
 

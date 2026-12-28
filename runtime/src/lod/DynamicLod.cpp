@@ -105,13 +105,16 @@ namespace lodlite::lod
 				try {
 					if (k == "benabled")
 						cfg.enabled = (v == "1" || v == "true" || v == "yes");
-					else if (k == "fdistancescale")
-						cfg.distanceScale = std::clamp(std::stof(v), 0.1f, 4.0f);
-					else if (k == "fnightstart")
-						cfg.nightStart = std::clamp(std::stof(v), 0.0f, 24.0f);
-					else if (k == "fnightend")
-						cfg.nightEnd = std::clamp(std::stof(v), 0.0f, 24.0f);
-					else if (k == "imaxactive")
+					else if (k == "fdistancescale") {
+						if (const float f = std::stof(v); std::isfinite(f))
+							cfg.distanceScale = std::clamp(f, 0.1f, 4.0f);
+					} else if (k == "fnightstart") {
+						if (const float f = std::stof(v); std::isfinite(f))
+							cfg.nightStart = std::clamp(f, 0.0f, 24.0f);
+					} else if (k == "fnightend") {
+						if (const float f = std::stof(v); std::isfinite(f))
+							cfg.nightEnd = std::clamp(f, 0.0f, 24.0f);
+					} else if (k == "imaxactive")
 						cfg.maxActive = static_cast<std::size_t>(std::clamp(std::stoi(v), 32, 4096));
 					else if (k == "imaxorderednodes")
 						cfg.maxOrderedNodes = static_cast<std::uint32_t>(std::clamp(std::stoi(v), 32, 400));
@@ -203,6 +206,9 @@ namespace lodlite::lod
 				} catch (...) {
 					continue;
 				}
+				if (!std::isfinite(e.maxDist) || e.maxDist <= 0.0f)
+					continue;
+				e.maxDist = std::clamp(e.maxDist, 1.0f, 1000000.0f);
 				e.model = std::move(modelPath);
 				e.cellX = cx;
 				e.cellY = cy;
@@ -257,6 +263,7 @@ namespace lodlite::lod
 
 			void ForceReevaluate()
 			{
+				resetOnSaveLoad_.store(true, std::memory_order_release);
 				forceEval_.store(true, std::memory_order_release);
 			}
 
@@ -298,7 +305,8 @@ namespace lodlite::lod
 			{
 				auto* tes = RE::TES::GetSingleton();
 				RE::NiNode* objRoot = tes ? tes->objRoot : nullptr;
-				if (!objRoot)
+				// Slots 0 (BSTempNodeManager), 1 (TESWaterSystem), and 2 (persistentCell) must stay intact.
+				if (!objRoot || objRoot->GetChildren().size() < 3)
 					return false;
 				if (!root_) {
 					root_.reset(RE::NiNode::Create(6));
@@ -490,6 +498,12 @@ namespace lodlite::lod
 				auto* player = RE::PlayerCharacter::GetSingleton();
 				RE::TESWorldSpace* world = player ? player->GetWorldspace() : nullptr;
 
+				if (resetOnSaveLoad_.exchange(false, std::memory_order_acq_rel)) {
+					ClearActive();
+					lastEval_ = {};
+					lastEyeValid_ = false;
+				}
+
 				if (world != currentWorld_) {
 					ClearActive();
 					currentWorld_ = world;
@@ -534,8 +548,8 @@ namespace lodlite::lod
 				const auto pos = player->GetPosition();
 				const std::int32_t pcx = static_cast<std::int32_t>(std::floor(pos.x / kCellSize));
 				const std::int32_t pcy = static_cast<std::int32_t>(std::floor(pos.y / kCellSize));
-				const std::int32_t radiusCells = std::clamp(
-					static_cast<std::int32_t>(std::ceil((wd.maxEntryDist * cfg_.distanceScale + kUnloadHysteresis) / kCellSize)) + 1, 1, 24);
+				const double rawRadius = std::ceil((static_cast<double>(wd.maxEntryDist) * static_cast<double>(cfg_.distanceScale) + kUnloadHysteresis) / kCellSize) + 1.0;
+				const std::int32_t radiusCells = static_cast<std::int32_t>(std::clamp(std::isfinite(rawRadius) ? rawRadius : 24.0, 1.0, 24.0));
 
 				// 1. Gather all eligible in-range entries (both active and not yet active) and keep the
 				// top maxActive by (priority tier, distance), with a hysteresis bonus for already-active
@@ -696,6 +710,7 @@ namespace lodlite::lod
 			RE::NiPointer<RE::NiNode> root_, staticRoot_, animRoot_;
 			std::atomic<std::uint32_t> generation_{ 0 };
 			std::atomic<bool> forceEval_{ false };
+			std::atomic<bool> resetOnSaveLoad_{ false };
 			Clock::time_point lastEval_{};
 			Clock::time_point lastStats_{};
 			std::int32_t lastEyeX_ = 0, lastEyeY_ = 0;

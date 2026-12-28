@@ -33,6 +33,8 @@ LoadOrder LoadOrder::build(const std::vector<std::pair<std::string, std::filesys
 	}
 	if (problems && full > 0xFD)
 		problems->push_back(std::format("{} full plugins, the game allows 253", full));
+	if (problems && light > 4096)
+		problems->push_back(std::format("{} light plugins, the game allows 4096", light));
 	return lo;
 }
 
@@ -63,8 +65,13 @@ uint32_t LoadOrder::globalize(size_t i, uint32_t local) const
 			return 0;
 		owner = &entries_[m];
 	}
-	if (owner->plugin.isLight())
+	if (owner->plugin.isLight()) {
+		if (owner->slot >= 4096)
+			return 0;
 		return 0xFE000000u | (uint32_t(owner->slot) << 12) | (local & 0xFFF);
+	}
+	if (owner->slot >= 0xFE)
+		return 0;
 	return (uint32_t(owner->slot) << 24) | (local & 0xFFFFFF);
 }
 

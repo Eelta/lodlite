@@ -36,9 +36,11 @@ std::optional<Bsa> Bsa::open(const std::filesystem::path& path)
 	a.embedNames_ = flags & kEmbedNames;
 	const bool defaultCompressed = flags & kCompressed;
 	const size_t folderRecSize = a.version_ == 105 ? 24 : 16;
-	if (folders > (b.size() - 36) / folderRecSize || files > b.size() / 16)
+	constexpr uint32_t kMaxBsaFiles = 4u * 1024u * 1024u;
+	if (folders > (b.size() - 36) / folderRecSize || files > b.size() / 16 || files > kMaxBsaFiles)
 		return std::nullopt;
 
+	try {
 	std::vector<uint32_t> counts(folders);
 	size_t off = 36;
 	for (uint32_t i = 0; i < folders; ++i, off += folderRecSize)
@@ -79,6 +81,9 @@ std::optional<Bsa> Bsa::open(const std::filesystem::path& path)
 		nameOff += n + 1;
 	}
 	return a;
+	} catch (const std::bad_alloc&) {
+		return std::nullopt;
+	}
 }
 
 std::optional<std::vector<uint8_t>> Bsa::read(const std::string& normalized) const
@@ -121,10 +126,21 @@ std::optional<std::vector<uint8_t>> Bsa::read(const std::string& normalized) con
 		LZ4F_dctx* ctx = nullptr;
 		if (LZ4F_isError(LZ4F_createDecompressionContext(&ctx, LZ4F_VERSION)))
 			return std::nullopt;
-		size_t dstSize = original, srcLeft = srcSize;
-		const size_t r = LZ4F_decompress(ctx, out.data(), &dstSize, src, &srcLeft, nullptr);
+		size_t outPos = 0, srcPos = 0;
+		size_t r = 1;
+		while (r > 0 && srcPos < srcSize) {
+			size_t dstChunk = original - outPos;
+			size_t srcChunk = srcSize - srcPos;
+			r = LZ4F_decompress(ctx, out.data() + outPos, &dstChunk, src + srcPos, &srcChunk, nullptr);
+			if (LZ4F_isError(r))
+				break;
+			outPos += dstChunk;
+			srcPos += srcChunk;
+			if (dstChunk == 0 && srcChunk == 0)
+				break;
+		}
 		LZ4F_freeDecompressionContext(ctx);
-		if (LZ4F_isError(r) || dstSize != original)
+		if (LZ4F_isError(r) || r != 0 || outPos != original)
 			return std::nullopt;
 		return out;
 	} catch (const std::bad_alloc&) {

@@ -49,6 +49,8 @@ namespace {
 		if (f.size() < kHeightsFieldSize)
 			return false;
 		float rowStart = rd<float>(f, 0);
+		if (!std::isfinite(rowStart) || std::abs(rowStart) >= kWaterNone / 8.0f)
+			return false;
 		const auto* d = reinterpret_cast<const int8_t*>(f.data() + 4);
 		for (int r = 0; r < n; ++r) {
 			rowStart += d[r * n];
@@ -69,8 +71,15 @@ namespace {
 		walkWorldLand(lo, idx, worldId, {
 			.world = [&](const RecordView& r) {
 				forEachField(r.data(), [&](Sig t, std::span<const uint8_t> f) {  // DNAM: default land height, default water height
-					if (t == sig("DNAM") && f.size() >= 8)
-						out.defaults = PluginTerrain::Defaults{rd<float>(f, 0), rd<float>(f, 4)};
+					if (t == sig("DNAM") && f.size() >= 8) {
+						const float dl = rd<float>(f, 0), dw = rd<float>(f, 4);
+						PluginTerrain::Defaults def;
+						if (std::isfinite(dl) && std::abs(dl) < kWaterNone)
+							def.land = dl;
+						if (std::isfinite(dw) && std::abs(dw) < kWaterNone)
+							def.water = dw;
+						out.defaults = def;
+					}
 				});
 			},
 			.cell = [&](const RecordView& r, std::array<int, 2> grid) {
@@ -138,6 +147,8 @@ Terrain Terrain::build(const LoadOrder& lo, uint32_t worldId)
 
 std::optional<float> Terrain::height(float x, float y) const
 {
+	if (!std::isfinite(x) || !std::isfinite(y) || std::abs(x) > 1e9f || std::abs(y) > 1e9f)
+		return std::nullopt;
 	const int cx = static_cast<int>(std::floor(x / kCellSize)), cy = static_cast<int>(std::floor(y / kCellSize));
 	auto it = cells_.find(cellKey(cx, cy));
 	if (it == cells_.end())
@@ -224,15 +235,22 @@ std::optional<float> Terrain::cellWater(int x, int y) const
 	auto it = water_.find(cellKey(x, y));
 	if (it == water_.end())
 		return defaultWater_;
-	if (it->second && *it->second >= kWaterDefault)
-		return defaultWater_;
-	if (it->second && *it->second >= kWaterNone)
+	if (!it->second)
 		return std::nullopt;
-	return it->second;
+	const float w = *it->second;
+	if (!std::isfinite(w))
+		return std::nullopt;
+	if (w >= kWaterDefault)
+		return defaultWater_;
+	if (w >= kWaterNone || w <= -kWaterNone)
+		return std::nullopt;
+	return w;
 }
 
 std::optional<float> Terrain::water(float x, float y) const
 {
+	if (!std::isfinite(x) || !std::isfinite(y) || std::abs(x) > 1e9f || std::abs(y) > 1e9f)
+		return std::nullopt;
 	return cellWater(static_cast<int>(std::floor(x / kCellSize)), static_cast<int>(std::floor(y / kCellSize)));
 }
 

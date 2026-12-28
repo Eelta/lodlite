@@ -26,6 +26,7 @@ Copy-Checked (Join-Path $root 'mo2\lodlite\__init__.py') $dest
 $cache = Join-Path $dest 'cache\trees'
 if (-not (Test-Path $cache) -and (Test-Path (Join-Path $out 'cache\trees'))) {
     robocopy (Join-Path $out 'cache\trees') $cache /E /NFL /NDL /NJH /NJS /NP | Out-Null
+    if ($LASTEXITCODE -ge 8) { Write-Error "robocopy failed seeding impostor cache ($LASTEXITCODE)"; exit $LASTEXITCODE }
     Write-Output "seeded the impostor cache"
 }
 Write-Output "INSTALLED to $dest (restart MO2 to load it)"

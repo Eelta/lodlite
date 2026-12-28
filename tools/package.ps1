@@ -1,5 +1,5 @@
 # Package clean Nexus-ready release zips for EasyLod - lodlite.
-# Usage: .\tools\package.ps1 [-NoBuild] [-Version 0.4.2b] [-Tag alpha]
+# Usage: .\tools\package.ps1 [-NoBuild] [-Version 0.9.1] [-Tag alpha]
 param(
     [switch]$NoBuild,
     [string]$Version = '',
@@ -18,11 +18,13 @@ $label = if ($Tag) { "$ver-$Tag" } else { $ver }
 
 if (-not $NoBuild) {
     Write-Output "Building runtime ($ver)..."
-    & cmd /c "`"$root\runtime\build.cmd`" Release" | Select-String -Pattern ' error |warning C|FAILED:' | ForEach-Object { $_.Line }
-    if ($LASTEXITCODE -ne 0) { Write-Error 'Runtime build failed' }
+    $rtOut = & cmd /c "`"$root\runtime\build.cmd`" Release 2>&1"
+    if ($LASTEXITCODE -ne 0) { $rtOut | Write-Output; Write-Error 'Runtime build failed' }
+    $rtOut | Select-String -Pattern ' error |warning C|FAILED:' | ForEach-Object { $_.Line }
     Write-Output "Building CLI ($ver)..."
-    & cmd /c "`"$root\build.cmd`" Release" | Select-String -Pattern ' error |FAILED:' | ForEach-Object { $_.Line }
-    if ($LASTEXITCODE -ne 0) { Write-Error 'CLI build failed' }
+    $cliOut = & cmd /c "`"$root\build.cmd`" Release 2>&1"
+    if ($LASTEXITCODE -ne 0) { $cliOut | Write-Output; Write-Error 'CLI build failed' }
+    $cliOut | Select-String -Pattern ' error |FAILED:' | ForEach-Object { $_.Line }
 }
 
 $dll = Join-Path $root 'runtime\build\Release\lodlite.dll'
@@ -31,8 +33,10 @@ $cli = Join-Path $root 'build\Release\lodlite_cli.exe'
 $py  = Join-Path $root 'mo2\lodlite\__init__.py'
 $readme = Join-Path $root 'README.md'
 $license = Join-Path $root 'LICENSE'
+$licMeshopt = Join-Path $root 'third_party\meshoptimizer\LICENSE.md'
+$licXatlas  = Join-Path $root 'third_party\xatlas\LICENSE'
 
-foreach ($f in @($dll, $ini, $cli, $py, $readme, $license)) {
+foreach ($f in @($dll, $ini, $cli, $py, $readme, $license, $licMeshopt, $licXatlas)) {
     if (-not (Test-Path $f)) { Write-Error "Missing release artifact: $f" }
 }
 
@@ -61,21 +65,25 @@ Copy-Item $cli $mo2Dst
 Copy-Item $py  $mo2Dst
 Copy-Item $readme $mo2Stage
 Copy-Item $license $mo2Stage
+Copy-Item $licMeshopt (Join-Path $mo2Stage 'LICENSE-meshoptimizer.txt')
+Copy-Item $licXatlas  (Join-Path $mo2Stage 'LICENSE-xatlas.txt')
 
 # Safety check: make sure no personal drive paths leaked into staged text files or binaries
 foreach ($stage in @($skseStage, $mo2Stage)) {
     $leaks = Select-String -Path (Get-ChildItem $stage -Recurse -Include '*.py','*.ini','*.md','*.txt') `
-        -Pattern 'C:\\Users\\|[D-Z]:\\[^"''\s]*\\mods\\' -CaseSensitive:$false
+        -Pattern 'C:\\Users\\|[D-Z]:\\[^"''\s]*\\(mods|lodlite|CLAUDE)\\' -CaseSensitive:$false
     if ($leaks) {
         $leaks | ForEach-Object { Write-Warning "LEAK CHECK: $($_.Path):$($_.LineNumber): $($_.Line)" }
         Write-Error 'Release staging failed path leak check!'
     }
 }
 foreach ($bin in @((Join-Path $skseDst 'lodlite.dll'), (Join-Path $mo2Dst 'lodlite_cli.exe'))) {
-    $ascii = [System.Text.Encoding]::ASCII.GetString([System.IO.File]::ReadAllBytes($bin))
-    $binLeaks = [regex]::Matches($ascii, '[A-Za-z]:\\(?:Users|[^\\\x00-\x1f"]+\\(?:lodlite|CommonLibSSE))[^\x00-\x1f]{0,80}', 'IgnoreCase')
-    if ($binLeaks.Count -gt 0) {
-        $binLeaks | Select-Object -First 5 | ForEach-Object { Write-Warning "BINARY LEAK ($bin): $($_.Value)" }
+    $rawBytes = [System.IO.File]::ReadAllBytes($bin)
+    $rx = '[A-Za-z]:\\(?:Users|[^\\\x00-\x1f"]+\\(?:lodlite|CommonLibSSE|CLAUDE))[^\x00-\x1f]{0,80}'
+    $asciiLeaks = [regex]::Matches([System.Text.Encoding]::ASCII.GetString($rawBytes), $rx, 'IgnoreCase')
+    $utf16Leaks = [regex]::Matches([System.Text.Encoding]::Unicode.GetString($rawBytes), $rx, 'IgnoreCase')
+    if ($asciiLeaks.Count -gt 0 -or $utf16Leaks.Count -gt 0) {
+        (@($asciiLeaks) + @($utf16Leaks)) | Select-Object -First 5 | ForEach-Object { Write-Warning "BINARY LEAK ($bin): $($_.Value)" }
         Write-Error "Release staging failed binary path leak check for $bin!"
     }
 }

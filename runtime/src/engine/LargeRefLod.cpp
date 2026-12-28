@@ -32,6 +32,7 @@ namespace {
 	}
 
 	LargeRefListener* s_listener = nullptr;
+	bool s_active = false;
 
 	RE::TESWorldSpace* WorldOf(RE::BGSLargeRefData* a_data)
 	{
@@ -53,10 +54,15 @@ namespace {
 	// sub_14028CDE0 starts the cell's countdown with one pending ref per list entry it cannot
 	// attach yet, 0 entries included; those never load, so the count never reaches the end and
 	// the cell's large-ref LOD stays drawn over the loaded full models.
+	template <int Tag>
 	struct CellEnteredGrid
 	{
 		static void thunk(RE::BGSLargeRefData* a_data, std::int32_t a_x, std::int32_t a_y)
 		{
+			if (!s_active) {
+				func(a_data, a_x, a_y);
+				return;
+			}
 			const bool taken = s_listener && s_listener->CellEntering(WorldOf(a_data), a_x, a_y);
 			std::uint32_t dropped = 0;
 			auto* base = reinterpret_cast<std::byte*>(a_data);
@@ -87,6 +93,7 @@ namespace {
 
 	// sub_14028D1C0 (ID 18237) removes a cell's countdown when it leaves the large-ref grid; called
 	// from the grid update (ID 18235) and the clear-all (ID 18233, world change).
+	template <int Tag>
 	struct CellLeftGrid
 	{
 		static std::int64_t thunk(RE::BGSLargeRefData* a_data, std::int16_t a_x, std::uint16_t a_y)
@@ -179,19 +186,20 @@ void InstallLargeRefLodFix(LargeRefListener* a_listener)
 	// Callers of CellLeft (SE 17822, AE 18237):
 	//   - caller 1: SE 17818 (+0x151) / AE 18233 (+0x201)
 	//   - caller 2: SE 17820 (+0x1D7) / AE 18235 (+0x1F6)
-	const bool enter1 = HookCall<CellEnteredGrid>(REL::RelocationID(17817, 18232), REL::RelocationID(17821, 18236), 0x140, 0, 0x99, "large ref LOD fix");
+	const bool enter1 = HookCall<CellEnteredGrid<0>>(REL::RelocationID(17817, 18232), REL::RelocationID(17821, 18236), 0x140, 0, 0x99, "large ref LOD fix");
 	const bool enter2 = REL::Module::IsSE() ||
-		HookCall<CellEnteredGrid>(REL::RelocationID(0, 18234), REL::RelocationID(0, 18236), 0x180, 0, 0xE9, "large ref LOD fix");
+		HookCall<CellEnteredGrid<1>>(REL::RelocationID(0, 18234), REL::RelocationID(0, 18236), 0x180, 0, 0xE9, "large ref LOD fix");
 	if (!enter1 || !enter2 || !InstallTerrainTick())
 		return;
+	s_active = true;
 	AddTerrainTick(RefreshExpired);
 	logger::info("large ref LOD fix installed");
 	if (!a_listener)
 		return;
 	const std::ptrdiff_t leave1Hint = REL::Module::IsSE() ? 0x151 : 0x201;
 	const std::ptrdiff_t leave2Hint = REL::Module::IsSE() ? 0x1D7 : 0x1F6;
-	if (!HookCall<CellLeftGrid>(REL::RelocationID(17818, 18233), REL::RelocationID(17822, 18237), 0x300, 0, leave1Hint, "large ref grid") ||
-		!HookCall<CellLeftGrid>(REL::RelocationID(17820, 18235), REL::RelocationID(17822, 18237), 0x300, 0, leave2Hint, "large ref grid")) {
+	if (!HookCall<CellLeftGrid<0>>(REL::RelocationID(17818, 18233), REL::RelocationID(17822, 18237), 0x300, 0, leave1Hint, "large ref grid") ||
+		!HookCall<CellLeftGrid<1>>(REL::RelocationID(17820, 18235), REL::RelocationID(17822, 18237), 0x300, 0, leave2Hint, "large ref grid")) {
 		logger::error("large ref grid: cell-left hook not installed, no listener");
 		return;
 	}
@@ -207,7 +215,10 @@ bool HideCellLargeRefLod(RE::TESWorldSpace* a_world, std::int32_t a_x, std::int3
 	if (it == countdowns.end())
 		return false;
 	// A hide time already past: RefreshExpired runs the node's segment update.
-	it->second = { TickMs() - 1, kUnset };
+	std::uint32_t past = TickMs() - 1;
+	if (past == kUnset)
+		past = kUnset - 1;
+	it->second = { past, kUnset };
 	return true;
 }
 

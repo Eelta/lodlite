@@ -1306,13 +1306,25 @@ uint64_t opaqueTilingModelKey(const std::vector<nif::Mesh>& parts, bool atlasEna
 	Fnv h;
 	bool any = false;
 	for (const auto& m : parts) {
-		if (!fitsOneShape(m) || alphaTested(m.material))
+		if (!fitsOneShape(m))
 			continue;
 		if (atlasEnabled && atlasUvShift(m))
 			continue;
-		const std::string opSrc = opaqueTilingSourceOf(texturesPath(m.material.textures[0]));
-		if (!opSrc.empty() && assets.stamp(opSrc) && meshes.hasLowAlpha(opSrc)) {
-			h.str(opSrc);
+		const std::string diffPath = texturesPath(m.material.textures[0]);
+		const std::string normPath = texturesPath(m.material.textures[1]);
+		if (!alphaTested(m.material)) {
+			const std::string opSrc = opaqueTilingSourceOf(diffPath);
+			if (!opSrc.empty() && assets.stamp(opSrc) && meshes.hasLowAlpha(opSrc)) {
+				h.add(uint8_t{1}).str(opSrc);
+				any = true;
+			}
+		}
+		if (!diffPath.empty() && !diffPath.starts_with(kLodliteTextures) && assets.stamp(diffPath) && meshes.needsTilingCap(diffPath)) {
+			h.add(uint8_t{2}).str(diffPath);
+			any = true;
+		}
+		if (!normPath.empty() && !normPath.starts_with(kLodliteTextures) && assets.stamp(normPath) && meshes.needsTilingCap(normPath)) {
+			h.add(uint8_t{3}).str(normPath);
 			any = true;
 		}
 	}

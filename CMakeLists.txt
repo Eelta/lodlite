@@ -1,10 +1,15 @@
 cmake_minimum_required(VERSION 3.24)
-project(LodLite VERSION 0.9.0 LANGUAGES CXX)
+project(LodLite VERSION 0.9.1 LANGUAGES CXX)
 
 set(CMAKE_CXX_STANDARD 23)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
 set(CMAKE_MSVC_RUNTIME_LIBRARY "MultiThreaded$<$<CONFIG:Debug>:Debug>DLL")
 set(CMAKE_INTERPROCEDURAL_OPTIMIZATION_RELEASE ON)
+if(MSVC)
+	cmake_path(NORMAL_PATH CMAKE_CURRENT_SOURCE_DIR OUTPUT_VARIABLE _lodlite_src_norm)
+	file(TO_NATIVE_PATH "${_lodlite_src_norm}/" _lodlite_trim_win)
+	add_compile_options("/d1trimfile:${_lodlite_trim_win}")
+endif()
 
 find_package(ZLIB REQUIRED)
 find_package(lz4 CONFIG REQUIRED)

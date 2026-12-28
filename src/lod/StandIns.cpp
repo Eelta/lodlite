@@ -269,8 +269,14 @@ size_t writeStandInModels(const fs::path& out, std::string_view world, int cx, i
 				s.name = src.name;
 				s.diffuse = src.diffuse;
 				s.normal = src.normal;
+				s.glow = src.glow;
 				s.flags1 = src.flags1;
 				s.flags2 = src.flags2;
+				s.softLighting = src.softLighting;
+				s.rimPower = src.rimPower;
+				s.clampMode = src.clampMode;
+				s.noSpecular = src.noSpecular;
+				s.boundsPad = src.boundsPad;
 				remap.assign(src.positions.size(), -1);
 			}
 			std::array<uint32_t, 3> tri;

@@ -12,11 +12,18 @@ std::span<const uint8_t> RecordView::data() const
 {
 	if (!(flags & RecFlag::Compressed))
 		return raw;
+	constexpr uint32_t kMaxUncompressedRecord = 256u * 1024u * 1024u;
 	thread_local std::vector<uint8_t> buf;
 	if (raw.size() < 4)
 		return {};
 	const uint32_t size = rd<uint32_t>(raw, 0);
-	buf.resize(size);
+	if (size > kMaxUncompressedRecord)
+		return {};
+	try {
+		buf.resize(size);
+	} catch (const std::bad_alloc&) {
+		return {};
+	}
 	uLongf len = size;
 	if (uncompress(buf.data(), &len, raw.data() + 4, static_cast<uLong>(raw.size() - 4)) != Z_OK)
 		return {};
@@ -50,12 +57,21 @@ namespace {
 	// The TES4 record alone; empty when unreadable.
 	std::vector<uint8_t> readHeaderRecord(const std::filesystem::path& path)
 	{
-		std::ifstream in(path, std::ios::binary);
+		constexpr uint32_t kMaxHeaderBytes = 64u * 1024u * 1024u;
+		std::ifstream in(winLongPath(path), std::ios::binary);
 		std::vector<uint8_t> b(kHeaderSize);
 		if (!in.read(reinterpret_cast<char*>(b.data()), kHeaderSize))
 			return {};
+		if (rd<Sig>(b, 0) != sig("TES4"))
+			return {};
 		const uint32_t size = rd<uint32_t>(b, 4);
-		b.resize(kHeaderSize + size);
+		if (size > kMaxHeaderBytes)
+			return {};
+		try {
+			b.resize(kHeaderSize + size);
+		} catch (const std::bad_alloc&) {
+			return {};
+		}
 		if (!in.read(reinterpret_cast<char*>(b.data() + kHeaderSize), size))
 			return {};
 		return b;
@@ -117,7 +133,7 @@ void Plugin::walk(const std::function<bool(Sig)>& topFilter,
 			return;
 		const Sig label = rd<Sig>(b, off + 8);
 		if (topFilter(label))
-			walkGroupBody(off + kHeaderSize, off + size, WalkContext{label, 0, GroupType::Top}, fn);
+			walkGroupBody(off + kHeaderSize, off + size, WalkContext{label, 0, 0, GroupType::Top}, fn);
 		off += size;
 	}
 }

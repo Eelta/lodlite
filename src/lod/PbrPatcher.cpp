@@ -274,12 +274,17 @@ const PbrPatcher::Rules& PbrPatcher::rules() const
 				Entry x;
 				x.config = config;
 				const uint32_t id = static_cast<uint32_t>(r->entries.size());
-				if (e.contains("match_normal"))
-					r->normalSuffix[stripExtension(lowerPath(field("match_normal")))].push_back(id);
-				if (e.contains("match_diffuse"))
-					r->diffuseSuffix[stripExtension(lowerPath(field("match_diffuse")))].push_back(id);
-				if (e.contains("match_normal") || e.contains("match_diffuse"))
-					x.matchField = stripExtension(lowerPath(field(e.contains("match_normal") ? "match_normal" : "match_diffuse")));
+				if (e.contains("match_normal")) {
+					const std::string nf = texBase(field("match_normal"), 1);
+					r->normalSuffix[nf].push_back(id);
+					x.matchField = nf;
+				}
+				if (e.contains("match_diffuse")) {
+					const std::string df = stripExtension(lowerPath(field("match_diffuse")));
+					r->diffuseSuffix[df].push_back(id);
+					if (x.matchField.empty())
+						x.matchField = df;
+				}
 				if ((x.hasPathContains = e.contains("path_contains"))) {
 					x.pathContains = lowerPath(e["path_contains"].get<std::string>());
 					r->pathContains.push_back(id);
@@ -358,8 +363,10 @@ std::optional<int64_t> PbrPatcher::rankOf(const Rules& r, std::string_view file,
 	return known ? int64_t{it->second.priority} : int64_t{std::numeric_limits<int32_t>::max()} - m->rank;
 }
 
-PbrPatcher::Result PbrPatcher::apply(std::array<std::string, 9>& slots, bool lighting, std::string_view meshPath, nif::Material::Pbr* surface) const
+PbrPatcher::Result PbrPatcher::apply(std::array<std::string, 9>& slots, bool lighting, std::string_view meshPath, nif::Material::Pbr* surface,
+	const vfs::AssetSource* probe) const
 {
+	const vfs::AssetSource& checkAssets = probe ? *probe : assets_;
 	const Rules& r = rules();
 	std::array<std::string, 9> old;
 	for (size_t i = 0; i < 9; ++i)
@@ -373,14 +380,23 @@ PbrPatcher::Result PbrPatcher::apply(std::array<std::string, 9>& slots, bool lig
 	const std::string filterPath = lowerPath(meshPath);
 
 	std::map<uint32_t, std::string> matched;  // entry -> matched path (the first insertion stays, as in PGLib)
-	auto insert = [&](uint32_t id, const std::string& texName) {
+	auto insert = [&](uint32_t id, const std::string& texName, std::string_view matchedSuffix) {
 		const Entry& e = r.entries[id];
 		if (e.hasNifFilter && !icontains(filterPath, e.nifFilter))
 			return;
 		std::string texPath = texName;
 		if (texPath.starts_with("textures\\") && !texPath.starts_with("textures\\pbr\\"))
 			texPath.replace(0, 9, "textures\\pbr\\");
-		std::string field = e.matchField.empty() ? texPath : e.matchField;
+		std::string field;
+		if (!matchedSuffix.empty()) {
+			field = std::string(matchedSuffix);
+		} else if (!e.matchField.empty()) {
+			field = e.matchField;
+		} else if (const size_t slash = texPath.find_last_of('\\'); slash != std::string::npos) {
+			field = texPath.substr(slash);
+		} else {
+			field = texPath;
+		}
 		texPath.erase(texPath.size() - std::min(field.size(), texPath.size()));
 		if (e.hasRename && !iequalsPath(e.rename, field))
 			field = e.rename;
@@ -390,24 +406,27 @@ PbrPatcher::Result PbrPatcher::apply(std::array<std::string, 9>& slots, bool lig
 	auto bySuffix = [&](const std::unordered_map<std::string, std::vector<uint32_t>>& map, const std::string& prefix) {
 		if (prefix.empty() || map.empty())
 			return;
-		std::vector<uint32_t> ids;
-		for (size_t p = prefix.find('\\'); p != std::string::npos; p = prefix.find('\\', p + 1))
-			if (auto it = map.find(prefix.substr(p)); it != map.end())
-				ids.insert(ids.end(), it->second.begin(), it->second.end());
-		std::ranges::sort(ids);
-		for (uint32_t id : ids)
-			insert(id, prefix);
+		std::vector<std::pair<uint32_t, std::string_view>> hits;
+		for (size_t p = prefix.find('\\'); p != std::string::npos; p = prefix.find('\\', p + 1)) {
+			const std::string suffix = prefix.substr(p);
+			if (auto it = map.find(suffix); it != map.end())
+				for (uint32_t id : it->second)
+					hits.emplace_back(id, std::string_view(prefix).substr(p));
+		}
+		std::ranges::sort(hits, {}, &std::pair<uint32_t, std::string_view>::first);
+		for (const auto& [id, suffix] : hits)
+			insert(id, prefix, suffix);
 	};
 	bySuffix(r.normalSuffix, normal);
 	bySuffix(r.diffuseSuffix, diffuse);
 	for (uint32_t id : r.pathContains)
 		if (icontains(diffuse, r.entries[id].pathContains))
-			insert(id, diffuse);
+			insert(id, diffuse, {});
 	for (size_t i = 0; i < 8; ++i)
 		if (!old[i].empty())
 			if (auto it = r.matchX[i].find(old[i]); it != r.matchX[i].end())
 				for (uint32_t id : it->second)
-					insert(id, texBase(old[i], i));
+					insert(id, texBase(old[i], i), {});
 	if (matched.empty())
 		return Result::Unchanged;
 
@@ -449,7 +468,14 @@ PbrPatcher::Result PbrPatcher::apply(std::array<std::string, 9>& slots, bool lig
 		if (!deletes) {
 			for (uint32_t id : ids)
 				patchSlots(s, r.entries[id], matched.at(id));
-			if (std::ranges::any_of(s, [&](const std::string& t) { return !t.empty() && !assets_.stamp(t); }))
+			bool missingNew = false;
+			for (size_t si = 0; si < s.size(); ++si) {
+				if (!s[si].empty() && s[si] != old[si] && !checkAssets.stamp(s[si])) {
+					missingNew = true;
+					break;
+				}
+			}
+			if (missingNew)
 				continue;
 		}
 		// PGPatcher::sortMatches: the mod of higher rank, then the config path A-Z (configs are
@@ -464,7 +490,7 @@ PbrPatcher::Result PbrPatcher::apply(std::array<std::string, 9>& slots, bool lig
 	// changes nothing): when the mod of either outranks the config's, the shape keeps its
 	// textures. On equal rank TruePBR wins (the better shader).
 	for (size_t i = 0; i < 2; ++i)
-		if (!old[i].empty() && assets_.stamp(old[i]))
+		if (!old[i].empty() && checkAssets.stamp(old[i]))
 			if (const auto rank = rankOf(r, old[i], false); rank && *rank > bestRank)
 				return Result::Unchanged;
 	if (bestDeletes) {
@@ -490,13 +516,13 @@ PbrPatcher::Result PbrPatcher::apply(std::array<std::string, 9>& slots, bool lig
 	return Result::Patched;
 }
 
-bool PbrPatcher::apply(std::vector<nif::Mesh>& meshes, std::string_view meshPath) const
+bool PbrPatcher::apply(std::vector<nif::Mesh>& meshes, std::string_view meshPath, const vfs::AssetSource* probe) const
 {
 	if (!patchable(meshPath))
 		return false;
 	bool changed = false;
 	std::erase_if(meshes, [&](nif::Mesh& m) {
-		const auto res = apply(m.material.textures, m.material.shader == nif::Material::Shader::Lighting, meshPath, &m.material.pbr);
+		const auto res = apply(m.material.textures, m.material.shader == nif::Material::Shader::Lighting, meshPath, &m.material.pbr, probe);
 		changed |= res != Result::Unchanged;
 		return res == Result::Deleted;
 	});
