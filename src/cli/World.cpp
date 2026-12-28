@@ -292,6 +292,11 @@ namespace {
 			lod::kMaxTilingLodTextureSize, st.tilingTextures.written, st.tilingTextures.sliced, st.tilingTextures.reencoded,
 			st.tilingTextures.unchanged, st.tilingTextures.failed,
 			st.tilingTextures.failedPaths.empty() ? "" : ", e.g. " + st.tilingTextures.failedPaths.front());
+		if (st.opaqueTilingTextures.written || st.opaqueTilingTextures.unchanged || st.opaqueTilingTextures.failed)
+			std::println("opaque tiling LOD diffuses (alpha stripped, <= {}px): {} written, {} unchanged, {} failed{}",
+				lod::kMaxTilingLodTextureSize, st.opaqueTilingTextures.written, st.opaqueTilingTextures.unchanged,
+				st.opaqueTilingTextures.failed,
+				st.opaqueTilingTextures.failedPaths.empty() ? "" : ", e.g. " + st.opaqueTilingTextures.failedPaths.front());
 		{
 			const auto& oa = st.objectAtlas;
 			std::println("object atlas: {} texture sets in {} pages ({:.0f}% of their area used); {} added, {} moved, {} repainted, {} freed, {} unreadable{}; {} pages written, {} removed ({:.1f} s)",
@@ -487,8 +492,9 @@ int worldLod(const Args& a)
 	for (size_t i = 0; i < worlds.size(); ++i)
 		failed += run.build(worlds[i], worlds.size() > 1, reasons[i]);
 	if (run.modifiedOutputs()) {
-		if (const auto un = lod::removeUnusedLodTextures(a.out); un.pbr || un.texGen || un.tiling)
-			std::println("LOD textures no chunk points at any more: {} PBR albedo copies, {} stitched textures, {} tiling copies removed", un.pbr, un.texGen, un.tiling);
+		if (const auto un = lod::removeUnusedLodTextures(a.out); un.pbr || un.texGen || un.tiling || un.opaqueTiling)
+			std::println("LOD textures no chunk points at any more: {} PBR albedo copies, {} stitched textures, {} tiling copies, {} opaque tiling copies removed",
+				un.pbr, un.texGen, un.tiling, un.opaqueTiling);
 	}
 	run.printImpostorTotals();
 	run.printLodFitPicks();

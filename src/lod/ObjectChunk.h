@@ -63,6 +63,9 @@ public:
 	// True when the DDS at Data-relative 'path' exists, is Skyrim-loadable, and exceeds maxSize
 	// on either dimension (needs a mip-sliced tiling LOD copy). Memoized per path.
 	bool needsTilingCap(const std::string& path, uint32_t maxSize = kMaxTilingLodTextureSize);
+	// True when the DDS at Data-relative 'path' carries pixels with alpha < 240 (needs an opaque
+	// alpha=255 copy when used on a non-atlased opaque LOD shape). Memoized per path.
+	bool hasLowAlpha(const std::string& path);
 	// Counts of solid dressed shapes whose diffuse texture is valid vs missing/unloadable.
 	struct TextureHealth {
 		size_t valid = 0, missing = 0;
@@ -100,6 +103,7 @@ private:
 	};
 	DdsInfo ddsInfo(const std::string& path);
 	std::unordered_map<std::string, DdsInfo> ddsInfo_;
+	std::unordered_map<std::string, bool> lowAlpha_;
 	std::map<std::tuple<std::string, std::string, uint64_t>, TextureHealth> health_;
 };
 
@@ -269,6 +273,9 @@ struct ChunkRequest {
 	// Non-atlased tiling source textures (lower textures\...) whose <= 512px copies exist at
 	// tilingLodTexturePath(src). Null: shapes keep their original texture paths.
 	const std::unordered_set<std::string>* tilingTextures = nullptr;
+	// Non-atlased opaque diffuse source textures (lower textures\...) whose alpha=255 <= 512px
+	// copies exist at opaqueTilingLodTexturePath(src). Null: shapes keep their original paths.
+	const std::unordered_set<std::string>* opaqueTilingTextures = nullptr;
 	// Optional world-wide ParentTwins built once over parent->refs (avoids chunk-border twin splits
 	// and avoids rebuilding the spatial index per chunk). Null: built from refs.
 	const ParentTwins* twins = nullptr;
@@ -370,12 +377,20 @@ std::optional<RefOutcome> classifyRef(const ChunkRequest& req, const ChunkRef& r
 // Shapes in world units, grouped by texture set, alpha test and large-ref status.
 std::vector<nif::LodShape> buildObjectChunk(const ChunkRequest& req, MeshCache& meshes, ChunkStats* stats = nullptr);
 
+// Maps a non-atlased opaque shape's diffuse path (textures\lodlite\pbr\... or raw textures\...)
+// to the VFS source texture path to inspect for low alpha; empty for TexGen/atlas/other generated paths.
+std::string opaqueTilingSourceOf(std::string_view diffPath);
+// Non-zero fingerprint when any non-atlased opaque shape of 'parts' needs an opaque tiling copy
+// (used by chunk hashes to rebuild only chunks affected by low-alpha opaque tiling diffuses).
+uint64_t opaqueTilingModelKey(const std::vector<nif::Mesh>& parts, bool atlasEnabled, const vfs::AssetSource& assets, MeshCache& meshes);
+
 // What a chunk needs before it is built. Ignores req.atlas. Dresses the chunk's LOD models as the
 // build does.
 struct ChunkPlan {
 	std::set<AtlasKey> atlasKeys;      // texture sets buildObjectChunk would take from an atlas (parts inside one texture repeat)
 	std::set<std::string> textures;    // generated textures (textures\lodlite\..., lower case) its dressed models point at, clipped parts too
 	std::set<std::string> tilingSources;  // non-atlased source textures (lower textures\...) exceeding kMaxTilingLodTextureSize
+	std::set<std::string> opaqueTilingSources;  // non-atlased opaque diffuse sources (lower textures\...) with low/zero alpha
 };
 ChunkPlan planChunk(const ChunkRequest& req, MeshCache& meshes, bool planAtlas = true);
 

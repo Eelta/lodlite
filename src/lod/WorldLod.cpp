@@ -52,6 +52,7 @@ namespace {
 	// The whole-build check's own version: bumped for a code change the inputs key cannot see but
 	// whose chunk hashes already single out the chunks it changes, so the next run does the chunk
 	// check once and rebuilds only those (kBuildVersion would rebuild every chunk).
+	// 20: force alpha=255 on non-atlased opaque LOD diffuse textures whose source carries low/zero alpha (fixes invisible PBR/vanilla tiling LOD walls, roofs, columns, ice floes, and glaciers under LOD_Objects alpha test);
 	// 19: exclude child-world LOD-proxy backdrop models (lod\*, *LOD.nif) and bound merged child-world footprints to their navmeshed playable city area (fixes CWE exterior stables/gate/bridge stand-in leaks);
 	// 18: track pre-override/pre-BOS parent replacedRefs + exclude landscape\roads\* from child-world merging/stand-ins (prevents Solitude/Whiterun backdrop road/rock leaks);
 	// 17: AutoLod/Tree fallback when shipped/MNAM LOD file is missing on disk, _lodN without underscore, BOS OR filter handling, and 0-cell occlusion manifest tracking;
@@ -71,7 +72,7 @@ namespace {
 	// 3: dynamic LOD clutter filter tightened (sky clouds, fog, river rapids, lanterns, grain mills);
 	// 2: chunk hash covers the auto-LOD settings of generated models (outputs built while it did not
 	// kept chunks whose generated models changed); 1: alternate textures (MODS) on LOD shapes.
-	constexpr uint64_t kInputsVersion = 19;
+	constexpr uint64_t kInputsVersion = 20;
 	// Bump when the same inputs would produce different chunk files (builder or writer
 	// changes): every chunk is then rebuilt once.
 	constexpr uint64_t kBuildVersion = 32;  // 32: LOD4-only -LargeRef shapes + 512px mip-sliced tiling LOD textures and 512px PBR LOD cap; 31: dynamic/animated/quest-switched refs promoted to lodlite\<world>.dynamic and excluded from static chunks; 30: shapes with no normal map get textures\lodlite\flat_n.dds; 29: chunk hash covers the terrain each clipped ref reaches (was the chunk + 3 cells); 28: atlas keys planned after clipping (no slot for a part clipped away); 27: objsnowHD of 26 reverted; 25: ground-blend skirts left out (groundBlendShape); 24: objects with no LOD model get one simplified from the full model (AutoLod); 23: models drawn as the game does (skinned shapes posed, active NiSwitchNode child only); 22: -LargeRef shapes hold the mid ring (MidRing: RNAM of every plugin); 21: large refs overridden by a non-master plugin are not large; 20: object LOD atlas; 19: refs ordered and hashed by FormKey, dress inputs hashed; 18: large-ref extra data named DOLRED; 17: TexGen-rule LOD textures stitched by lodlite; 16: snow / ash cover shapes; 15: small rock clutter left out; 13: ground clip depth 16 (was 128); 12: and under the water; 11: triangles under the terrain clipped; 10: LOD-only textures follow the PBR patcher (9: stand-in models get a BSFadeNode root)
@@ -384,7 +385,8 @@ UnusedLodTextures removeUnusedLodTextures(const fs::path& out)
 	const auto used = texturesInUse(out);
 	if (!used)
 		return {};
-	return {removeUnusedPbrLodTextures(out, *used), removeUnusedTexGenTextures(out, *used), removeUnusedTilingLodTextures(out, *used)};
+	return {removeUnusedPbrLodTextures(out, *used), removeUnusedTexGenTextures(out, *used),
+		removeUnusedTilingLodTextures(out, *used), removeUnusedOpaqueTilingLodTextures(out, *used)};
 }
 
 size_t removeWorldLod(const fs::path& out, std::string_view world)
@@ -424,6 +426,8 @@ std::string sharedOutputsMissingReason(const fs::path& out, const vfs::AssetSour
 		return "missing stitched TexGen textures";
 	if (!tilingLodTexturesPresent(out))
 		return "missing tiling LOD textures";
+	if (!opaqueTilingLodTexturesPresent(out, pbrTone))
+		return "missing opaque tiling LOD textures";
 	return {};
 }
 
@@ -748,6 +752,7 @@ WorldLodStats buildWorldLod(const WorldLodInputs& in, const WorldLodConfig& cfg,
 		bool rebuild = false;            // inputs changed, file missing or atlas slots gone
 		std::set<AtlasKey> atlasKeys;    // what it takes from the object atlas (planned before the build)
 		std::set<std::string> tilingSources;  // non-atlased source textures > 512px to mip-slice
+		std::set<std::string> opaqueTilingSources;  // non-atlased opaque diffuse sources with low/zero alpha
 		bool built = false;
 		size_t refCount = 0, trees = 0, vertices = 0, triangles = 0, clipped = 0;
 		std::map<std::string, size_t> missing, missingTextures;
@@ -809,6 +814,25 @@ WorldLodStats buildWorldLod(const WorldLodInputs& in, const WorldLodConfig& cfg,
 		std::lock_guard lock(stampMutex);
 		return dressInputs.try_emplace(lodModel, d.h).first->second;
 	};
+	// Non-zero when any non-atlased opaque shape of (lodModel, fullModel, swaps) uses a low-alpha
+	// diffuse that needs an opaqueTilingLodTexturePath copy (rebuilds only chunks that use one).
+	std::map<std::tuple<std::string, std::string, uint64_t>, uint64_t> opaqueTilingKeys;
+	auto opaqueTilingKeyOf = [&](const std::string& lodModel, const std::string& fullModel, std::span<const TextureSwap> swaps) {
+		Fnv sh;
+		for (const auto& s : swaps)
+			sh.str(s.shape).str(s.diffuse).str(s.normal);
+		const std::tuple<std::string, std::string, uint64_t> key{lower(lodModel), lower(fullModel), swaps.empty() ? 0 : sh.h};
+		{
+			std::lock_guard lock(stampMutex);
+			if (auto it = opaqueTilingKeys.find(key); it != opaqueTilingKeys.end())
+				return it->second;
+		}
+		uint64_t k = 0;
+		if (const auto* parts = meshes.dressed(lodModel, fullModel, swaps))
+			k = opaqueTilingModelKey(*parts, cfg.atlas.enabled, *in.assets, meshes);
+		std::lock_guard lock(stampMutex);
+		return opaqueTilingKeys.try_emplace(key, k).first->second;
+	};
 	const esp::FormKeys& keys = model.formKeys;
 	auto chunkHash = [&](const Job& j) {
 		const int levelIdx = lodLevelIndex(j.key.level);
@@ -836,6 +860,8 @@ WorldLodStats buildWorldLod(const WorldLodInputs& in, const WorldLodConfig& cfg,
 			if (c) {
 				const std::string path = meshesPath(c->path);
 				h.str(path).add(stampOf(path)).add(dressInputsOf(c->path));
+				if (const uint64_t opKey = opaqueTilingKeyOf(c->path, base.model, swaps))
+					h.add(opKey);
 				if (c->generated)  // simplified with these settings (budgets, errors)
 					h.add(autoLodKey).add(c->brokenLodFallback);
 				if (in.terrain && w == world)  // clipped against the terrain wherever its parts reach
@@ -879,7 +905,7 @@ WorldLodStats buildWorldLod(const WorldLodInputs& in, const WorldLodConfig& cfg,
 	};
 	auto chunkFile = [&](const ChunkKey& k) { return pathBelow(in.out, objectChunkPath(world->editorId, k.level, k.x, k.y)); };
 	auto request = [&](const Job& j, const ObjectAtlas* objects, const std::unordered_set<std::string>* tiling = nullptr,
-		const std::unordered_set<std::string>* generated = nullptr) {
+		const std::unordered_set<std::string>* opaqueTiling = nullptr, const std::unordered_set<std::string>* generated = nullptr) {
 		ChunkRequest req{&model, world, merged, in.lodModels, in.assets, j.key.level, j.key.x, j.key.y, cfg.rotation, j.refs, in.terrain, &covers};
 		req.twins = parentTwins ? &*parentTwins : nullptr;
 		req.atlas = objects;
@@ -887,6 +913,7 @@ WorldLodStats buildWorldLod(const WorldLodInputs& in, const WorldLodConfig& cfg,
 		req.autoLod = &cfg.autoLod;
 		req.dynamicRefs = dynExcl;
 		req.tilingTextures = tiling;
+		req.opaqueTilingTextures = opaqueTiling;
 		req.generatedTextures = generated;
 		return req;
 	};
@@ -930,6 +957,7 @@ WorldLodStats buildWorldLod(const WorldLodInputs& in, const WorldLodConfig& cfg,
 	// manifest line does not list those textures yet are dressed too.
 	std::set<std::string> plannedTextures;
 	std::set<std::string> plannedTilingSources;
+	std::set<std::string> plannedOpaqueTilingSources;
 	{
 		std::vector<Job*> plan = toBuild();
 		for (auto& j : jobs)
@@ -941,15 +969,18 @@ WorldLodStats buildWorldLod(const WorldLodInputs& in, const WorldLodConfig& cfg,
 				j.atlasKeys = std::move(p.atlasKeys);
 			j.result.textures = std::move(p.textures);
 			j.tilingSources = std::move(p.tilingSources);
+			j.opaqueTilingSources = std::move(p.opaqueTilingSources);
 		}, false);
 		for (const Job* j : plan) {
 			plannedTextures.insert(j->result.textures->begin(), j->result.textures->end());
 			plannedTilingSources.insert(j->tilingSources.begin(), j->tilingSources.end());
+			plannedOpaqueTilingSources.insert(j->opaqueTilingSources.begin(), j->opaqueTilingSources.end());
 		}
 	}
 
 	// 3. LOD copies of the PBR albedo those chunks use (and of every source earlier runs listed,
-	// re-checked for changes), stitched TexGen textures, and mip-sliced <= 512px tiling textures.
+	// re-checked for changes), stitched TexGen textures, mip-sliced <= 512px tiling textures, and
+	// alpha=255 copies for opaque tiling diffuses whose source has low/zero alpha.
 	// (Those no chunk points at any more go after every world is built: removeUnusedLodTextures.)
 	auto tPhase = std::chrono::steady_clock::now();
 	const PbrLodTone pbrTone = in.pbrTone ? *in.pbrTone : detectPbrLodTone(*in.assets);
@@ -957,6 +988,7 @@ WorldLodStats buildWorldLod(const WorldLodInputs& in, const WorldLodConfig& cfg,
 	if (in.texGen)
 		stats.texGenTextures = writeTexGenTextures(materials.texGenTextures(&plannedTextures), *in.texGen, *in.assets, in.out, in.gpu, pbrTone);
 	stats.tilingTextures = writeTilingLodTextures(plannedTilingSources, *in.assets, in.out, in.gpu, stats.threads);
+	stats.opaqueTilingTextures = writeOpaqueTilingLodTextures(plannedOpaqueTilingSources, *in.assets, in.out, in.gpu, stats.threads, pbrTone);
 	std::unordered_set<std::string> generatedReady = stats.pbrTextures.ready;
 	generatedReady.insert(stats.texGenTextures.ready.begin(), stats.texGenTextures.ready.end());
 	writeFlatNormalTexture(in.out);
@@ -995,7 +1027,7 @@ WorldLodStats buildWorldLod(const WorldLodInputs& in, const WorldLodConfig& cfg,
 		fresh.textures = std::move(j.result.textures);  // planned in step 2
 		j.result = std::move(fresh);
 		ChunkStats st;
-		auto shapes = buildObjectChunk(request(j, &objectAtlas, &stats.tilingTextures.ready, &generatedReady), meshes, &st);
+		auto shapes = buildObjectChunk(request(j, &objectAtlas, &stats.tilingTextures.ready, &stats.opaqueTilingTextures.ready, &generatedReady), meshes, &st);
 		j.result.slots.assign(st.atlasSlots.begin(), st.atlasSlots.end());
 		const bool standIns = j.key.level == 4 && parentStandIns;
 		std::vector<nif::LodShape> childShapes;
