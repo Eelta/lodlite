@@ -134,9 +134,11 @@ std::optional<std::vector<std::string>> terrainLodStructure(const std::vector<ui
 
 // Visible shapes of a NIF: not hidden (flag), not under an EditorMarker node and not under
 // an inactive NiSwitchNode child, which the engine never draws in game (a NiLODNode keeps the
-// child it draws nearest). Skinned shapes come
-// in their bind pose. nullopt when it cannot be parsed.
-std::optional<std::vector<Mesh>> readMeshes(const std::vector<uint8_t>& bytes);
+// child it draws nearest). Skinned shapes come in their bind pose. When skipMoving is true,
+// returns nullopt for spline-animated meshes (NiPathInterpolator) and skeletally animated
+// meshes (visible skinned shape + NiTransformController) so flying/creature refs are never
+// baked as static AutoLod statues. nullopt when it cannot be parsed.
+std::optional<std::vector<Mesh>> readMeshes(const std::vector<uint8_t>& bytes, bool skipMoving = false);
 
 // Structure of an object-LOD chunk (.bto) as written: root, the node above each shape, shape
 // type, shader, segments. For checks of a build's output (lodlite_cli outstats), not for drawing.
@@ -161,6 +163,7 @@ std::optional<ObjectLodInfo> inspectObjectLod(const std::vector<uint8_t>& bytes)
 struct NifAnimationInfo {
 	bool readable = false;
 	bool animated = false;   // BSX animated flag or NiTimeController / NiParticleSystem
+	bool hasPath = false;    // NiPathInterpolator (moves along a 3D flight/jump spline)
 	bool hasEffect = false;  // BSEffectShaderProperty or NiParticleSystem
 	bool hasWater = false;   // BSWaterShaderProperty
 	bool hasGlow = false;    // glowing BSLightingShaderProperty (glow map or emissive > 0)

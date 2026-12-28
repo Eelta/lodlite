@@ -345,6 +345,8 @@ DynamicSelection collectDynamicRefs(const world::WorldModel& model, const world:
 			const auto fullInfo = dynamicModels.inspect(base.model, assets);
 			if (!fullInfo.readable && !dynLod)
 				continue;
+			if (!dynLod && fullInfo.hasPath)
+				continue;
 			const float size = fullInfo.diagonal * r.scale;
 			const float minSize = base.kind == world::BaseKind::Tree ? 384.0f : 512.0f;
 			if (!dynLod && !hasShippedLod && size < minSize)
@@ -423,8 +425,10 @@ DynamicSelection collectDynamicRefs(const world::WorldModel& model, const world:
 				continue;
 		}
 		const auto fullInfo = dynamicModels.inspect(base.model, assets);
+		if (!fullInfo.readable || fullInfo.hasPath)
+			continue;
 		const bool waterFeature = (fullInfo.hasWater || fullInfo.hasEffect) && isWaterfallOrStream(base.model);
-		if (!fullInfo.readable || (!fullInfo.animated && !waterFeature))
+		if (!fullInfo.animated && !waterFeature)
 			continue;
 		const float size = fullInfo.diagonal * r.scale;
 		const float minAnimSize = (isKeyAnimatedLandmark(base.model) || waterFeature) ? 128.0f : 450.0f;

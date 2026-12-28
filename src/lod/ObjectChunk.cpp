@@ -445,9 +445,11 @@ const std::vector<nif::Mesh>* MeshCache::get(const std::string& path)
 	std::optional<std::vector<nif::Mesh>> meshes;  // parsed outside the lock; a racing thread's copy is dropped
 	if (const auto generated = parseAutoLodPath(key)) {
 		// Only the simplified copy is kept: full models are many and large.
+		// Skip spline-animated (NiPathInterpolator) and skeletally animated meshes so
+		// flying/creature MSTT/ACTI/STAT refs are never frozen into static .bto LOD.
 		if (autoLod_)
 			if (auto bytes = assets_.read(generated->second))
-				if (auto full = nif::readMeshes(*bytes))
+				if (auto full = nif::readMeshes(*bytes, /*skipMoving=*/true))
 					if (auto s = simplifyModel(*full, generated->first, *autoLod_); !s.empty())
 						meshes = std::move(s);
 	}

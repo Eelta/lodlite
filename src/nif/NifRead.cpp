@@ -179,12 +179,29 @@ std::string Material::key() const
 	return k + buf;
 }
 
-std::optional<std::vector<Mesh>> readMeshes(const std::vector<uint8_t>& bytes)
+std::optional<std::vector<Mesh>> readMeshes(const std::vector<uint8_t>& bytes, bool skipMoving)
 {
 	try {
 	NifFile nif;
 	if (!load(bytes, nif))
 		return std::nullopt;
+	if (skipMoving) {
+		auto& hdr = nif.GetHeader();
+		const uint32_t n = hdr.GetNumBlocks();
+		bool hasTransformCtrl = false;
+		for (uint32_t i = 0; i < n; ++i) {
+			const std::string type = hdr.GetBlockTypeStringById(i);
+			if (type == "NiPathInterpolator")
+				return std::nullopt;
+			if (type == "NiTransformController")
+				hasTransformCtrl = true;
+		}
+		if (hasTransformCtrl) {
+			for (NiShape* shape : nif.GetShapes())
+				if (!hiddenInTree(nif, shape) && shape->IsSkinned())
+					return std::nullopt;
+		}
+	}
 	std::vector<Mesh> out;
 	for (NiShape* shape : nif.GetShapes()) {
 		if (hiddenInTree(nif, shape))
@@ -461,6 +478,8 @@ NifAnimationInfo inspectAnimation(const std::vector<uint8_t>& bytes)
 	auto& hdr = nif.GetHeader();
 	const uint32_t n = hdr.GetNumBlocks();
 	for (uint32_t i = 0; i < n; ++i) {
+		if (hdr.GetBlockTypeStringById(i) == "NiPathInterpolator")
+			info.hasPath = true;
 		auto* obj = hdr.GetBlock<NiObject>(i);
 		if (!obj)
 			continue;
