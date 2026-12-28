@@ -1,10 +1,12 @@
 # EasyLod - lodlite
 
-Local v0.8.1-alpha integration for **Skyrim SE 1.5.97** + **MO2 2.4.4**, based on lodlite by **Mentally0Unstable**. The merged upstream source is `d90c918`, tag `v0.8.0-alpha` (v0.7.3 through v0.8.0-alpha); the fork's own build version is labelled 0.8.1 to match the official 0.8.1 packages, which are a version relabel of that source (upstream main has no 0.8.1 commit). The original upstream instructions below describe other runtimes; for this build use [SE-1597.md](SE-1597.md).
+Local v0.8.3-alpha integration for **Skyrim SE 1.5.97** + **MO2 2.4.4**, based on lodlite by **Mentally0Unstable**. The merged upstream source is `1d8e3a8`, tag `v0.8.3-alpha` (v0.8.1-alpha through v0.8.3-alpha on top of `d90c918` v0.8.0-alpha), with the fork's SE 1.5.97 ABI port, PyQt5/MO2 2.4.4 compatibility, Cabbage Rift/CurrentProfile rules, `--terrain-only` and high-resolution terrain options retained. The original upstream instructions below describe other runtimes; for this build use [SE-1597.md](SE-1597.md).
 
 > **Skyrim SE 1.5.97 / MO2 2.4.4 fork:** the offline builder (`lodlite_cli.exe`), the MO2 plugin
 > (PyQt5 / MO2 2.4.4) and the SKSE runtime (CommonLibSSE-NG, SE-only 1.5.97 build with load-time
-> ABI checks) now target SE 1.5.97; the runtime is still awaiting in-game validation. See [SE-1597.md](SE-1597.md).
+> ABI checks) target SE 1.5.97. Upstream's README still advertises AE 1.6.1170 and MO2 2.5+ only;
+> upstream's runtime source is actually universal (SE 1.5.97 + AE/GOG 1.6.x + AE 1.7.x), while its
+> MO2 plugin uses PyQt6 scoped enums that MO2 2.4.4/PyQt5 does not provide. See [SE-1597.md](SE-1597.md).
 
 lodlite automatically builds object, tree, and terrain LOD directly from your active MO2 load order before the game launches — rebuilding only what changed (~2 seconds when nothing changed) — replacing the manual TexGen / DynDOLOD / xLODGen output workflow with **no generated `.esm`/`.esp` plugins**.
 
