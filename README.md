@@ -1,6 +1,6 @@
 # EasyLod - lodlite
 
-Local v0.8.3-alpha integration for **Skyrim SE 1.5.97** + **MO2 2.4.4**, based on lodlite by **Mentally0Unstable**. The merged upstream source is `1d8e3a8`, tag `v0.8.3-alpha` (v0.8.1-alpha through v0.8.3-alpha on top of `d90c918` v0.8.0-alpha), with the fork's SE 1.5.97 ABI port, PyQt5/MO2 2.4.4 compatibility, Cabbage Rift/CurrentProfile rules, `--terrain-only` and high-resolution terrain options retained. The original upstream instructions below describe other runtimes; for this build use [SE-1597.md](SE-1597.md).
+Local v0.8.5-alpha integration for **Skyrim SE 1.5.97** + **MO2 2.4.4**, based on lodlite by **Mentally0Unstable**. The merged upstream source is `6021379`, tag `v0.8.5-alpha` (with `2e4c525` v0.8.4-alpha; v0.8.1-alpha through v0.8.5-alpha on top of `d90c918` v0.8.0-alpha), with the fork's SE 1.5.97 ABI port, PyQt5/MO2 2.4.4 compatibility, Cabbage Rift/CurrentProfile rules, `--terrain-only` and high-resolution terrain options retained. Upstream 0.8.4 adds compact seamless tree LOD cards plus child-world LOD-proxy/NAVM-bounded stand-ins; 0.8.5 adds opaque-alpha copies for low-alpha non-atlased opaque LOD diffuses. The original upstream instructions below describe other runtimes; for this build use [SE-1597.md](SE-1597.md).
 
 > **Skyrim SE 1.5.97 / MO2 2.4.4 fork:** the offline builder (`lodlite_cli.exe`), the MO2 plugin
 > (PyQt5 / MO2 2.4.4) and the SKSE runtime (CommonLibSSE-NG, SE-only 1.5.97 build with load-time
