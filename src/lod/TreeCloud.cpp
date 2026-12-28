@@ -468,6 +468,7 @@ namespace {
 			card.part.view = viewAlong(dirs[k]);
 			card.part.coverageGain = 1;
 			card.offset = static_cast<float>(dot(foot, dirs[k]));
+			card.wood = true;
 			addTriangles(card.part, meshes.size(), shown[k]);
 			out.push_back(std::move(card));
 		}

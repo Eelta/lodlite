@@ -1,8 +1,8 @@
 cmake_minimum_required(VERSION 3.24)
-project(lodlite VERSION 0.8.1 LANGUAGES CXX)
+project(lodlite VERSION 0.8.3 LANGUAGES CXX)
 
-# lodlite in game: engine fixes LOD depends on, stand-ins (and later the runtime LOD build).
-# Skyrim SE 1.5.97-only port (synced to upstream v0.8.0-alpha d90c918, which is
+# lodlite in game: engine fixes LOD depends on, stand-ins, mid ring, dynamic LOD, and occlusion.
+# Skyrim SE 1.5.97-only port (synced to upstream v0.8.3-alpha 1d8e3a8, which is
 # universal SE/AE/GOG; this fork builds SE 1.5.97 only). Engine addresses/offsets are the SE
 # 1.5.97 ones, verified at load in CallHook.h / TerrainLod.cpp / HavokThread.cpp /
 # Occlusion.cpp / CloneLoader.cpp. Earlier upstream builds were AE-only.

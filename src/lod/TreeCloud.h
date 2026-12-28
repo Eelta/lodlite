@@ -19,6 +19,7 @@ struct TreeCloudSettings {
 struct TreeCloudCard {
 	render::PartView part;  // what the card shows; the view looks at it from outside the crown
 	float offset = 0;       // the card's plane: distance from the model origin along part.view.dir
+	bool wood = false;      // trunk and branches, else leaves
 };
 
 // Same meshes and settings, same cards. Empty when the model has no triangles.

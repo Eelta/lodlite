@@ -167,6 +167,9 @@ std::string normTwinStem(std::string_view stem);
 float yawDiffDeg(float aRad, float bRad);
 // True for editor/CK marker meshes that never represent visible geometry.
 bool isTwinMarkerModel(std::string_view path);
+// True for flat landscape road meshes (landscape\roads\*): walled-city child worldspaces only
+// place these outside the city walls as exterior backdrop copies, never as visible city skyline.
+bool isChildRoadModel(std::string_view path);
 
 // Child-world refs that repeat a parent-world ref: cities place their gates, walls, and backdrop
 // rocks in both worlds; LOD and stand-ins draw them once.
@@ -183,8 +186,8 @@ public:
 
 private:
 	struct Entry {
-		const world::Placement* ref = nullptr;
-		const world::BaseObject* base = nullptr;
+		std::array<float, 3> pos{};
+		float rotZ = 0.0f;
 		std::string stem;
 		std::string normStem;
 		WorldBox box;
@@ -193,6 +196,7 @@ private:
 		bool hasLod = false;
 	};
 	void addParentRef(const world::Placement* r);
+	void addParentReplacedRef(const world::ReplacedRef& rr);
 	std::string modelOf(const world::Placement* p) const;
 	const world::WorldModel& model_;
 	bool strict_ = false;

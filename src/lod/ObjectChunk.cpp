@@ -811,6 +811,15 @@ bool isTwinMarkerModel(std::string_view path)
 	return st.starts_with("marker") || st.find("collisionmarker") != std::string::npos;
 }
 
+bool isChildRoadModel(std::string_view path)
+{
+	if (path.empty())
+		return false;
+	const std::string p = vfs::normalizePath(path);
+	return p.starts_with("landscape\\roads\\") || p.starts_with("meshes\\landscape\\roads\\") ||
+		p.find("\\landscape\\roads\\") != std::string::npos;
+}
+
 void ParentTwins::addParentRef(const world::Placement* r)
 {
 	if (strict_) {
@@ -823,8 +832,8 @@ void ParentTwins::addParentRef(const world::Placement* r)
 		return;
 	const auto& base = bit->second;
 	Entry e;
-	e.ref = r;
-	e.base = &base;
+	e.pos = r->pos;
+	e.rotZ = r->rot[2];
 	e.stem = twinModelStem(base.model);
 	e.normStem = normTwinStem(e.stem);
 	e.box = worldBounds(base, *r);
@@ -838,12 +847,29 @@ void ParentTwins::addParentRef(const world::Placement* r)
 	grid_[twinGridKey(gx, gy)].push_back(std::move(e));
 }
 
+void ParentTwins::addParentReplacedRef(const world::ReplacedRef& rr)
+{
+	auto bit = model_.bases.find(rr.base);
+	if (bit == model_.bases.end() || !objectLodCandidate(bit->second.kind) || isTwinMarkerModel(bit->second.model))
+		return;
+	Entry e;
+	e.pos = rr.pos;
+	e.stem = twinModelStem(bit->second.model);
+	e.normStem = normTwinStem(e.stem);
+	e.alwaysPresent = false;
+	const auto [gx, gy] = twinGridCell(rr.pos);
+	grid_[twinGridKey(gx, gy)].push_back(std::move(e));
+}
+
 ParentTwins::ParentTwins(const world::WorldModel& model, const world::Worldspace* parent, const std::vector<ChunkRef>& refs, bool strict) :
 	model_(model), strict_(strict)
 {
 	for (auto& r : refs)
 		if (r.world == parent)
 			addParentRef(r.ref);
+	if (!strict_ && parent)
+		for (const auto& rr : parent->replacedRefs)
+			addParentReplacedRef(rr);
 }
 
 ParentTwins::ParentTwins(const world::WorldModel& model, const world::Worldspace* parent) :
@@ -853,6 +879,8 @@ ParentTwins::ParentTwins(const world::WorldModel& model, const world::Worldspace
 		return;
 	for (auto& [id, r] : parent->refs)
 		addParentRef(&r);
+	for (const auto& rr : parent->replacedRefs)
+		addParentReplacedRef(rr);
 }
 
 std::string ParentTwins::modelOf(const world::Placement* p) const
@@ -906,21 +934,22 @@ bool ParentTwins::contains(const world::Placement* p) const
 			if (it == grid_.end())
 				continue;
 			for (const auto& e : it->second) {
-				const float d2 = twinDist2(e.ref->pos, p->pos);
-				if (d2 > 256.0f * 256.0f)
+				const float d2 = twinDist2(e.pos, p->pos);
+				if (d2 > 384.0f * 384.0f)
 					continue;
-				// 1. Exact same stem within 32 u of ANY parent ref (including disabled/deleted/switchable):
-				// prevents outskirts mods that disable a vanilla Tamriel rock/wall from having the
-				// forgotten backdrop twin resurrected from the city child worldspace.
+				// 1. Exact same stem within 32 u of ANY parent ref (including disabled/deleted/switchable
+				// and pre-override/pre-BOS replacedRefs): prevents road/outskirts mods that disable, sink,
+				// move, or swap a vanilla Tamriel rock/wall/road from resurrecting the forgotten backdrop
+				// twin from the city child worldspace.
 				if (d2 <= 32.0f * 32.0f && e.stem == st)
 					return true;
 				if (!e.alwaysPresent)
 					continue;
-				// 2. Same or exterior/interior/city normalized stem, allowing nudges up to min(256, 25% extent)
+				// 2. Same or exterior/interior/city normalized stem, allowing nudges up to min(384, 25% extent)
 				// when yaw matches and (for > 32 u) the 3D OBND boxes genuinely overlap by >= 50%.
 				if (e.stem == st || e.normStem == nst) {
-					const float lim = std::clamp(0.25f * std::max(cmax, e.maxExtent), 32.0f, 256.0f);
-					if (d2 <= lim * lim && yawDiffDeg(p->rot[2], e.ref->rot[2]) <= 25.0f) {
+					const float lim = std::clamp(0.25f * std::max(cmax, e.maxExtent), 32.0f, 384.0f);
+					if (d2 <= lim * lim && yawDiffDeg(p->rot[2], e.rotZ) <= 25.0f) {
 						if (d2 <= 32.0f * 32.0f) {
 							if (!cbox.valid || !e.box.valid || e.maxExtent >= 0.55f * cmax)
 								return true;
@@ -982,7 +1011,7 @@ std::optional<RefOutcome> classifyRef(const ChunkRequest& req, const ChunkRef& c
 	else if (r->switchable) o.kind = K::Switchable;
 	else if (world == req.world && r->isFullLod()) o.kind = K::FullLod;
 	else if (req.dynamicRefs && req.dynamicRefs->contains(id)) o.kind = K::Dynamic;
-	else if (world != req.world && twins.contains(r)) o.kind = K::Duplicate;
+	else if (world != req.world && (isChildRoadModel(base.model) || twins.contains(r))) o.kind = K::Duplicate;
 	else if (o.model.empty() && base.kind == world::BaseKind::Tree && !base.model.empty()) o.kind = K::Tree;
 	else if (o.model.empty()) o.kind = K::NoLodModel;
 	else if (generated && (!meshes.get(o.model) || (!brokenLodFallback && meshes.size(o.model) * r->scale < req.autoLod->minSize[lodLevelIndex(req.level)]))) {
