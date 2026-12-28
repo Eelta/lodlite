@@ -170,6 +170,11 @@ bool isTwinMarkerModel(std::string_view path);
 // True for flat landscape road meshes (landscape\roads\*): walled-city child worldspaces only
 // place these outside the city walls as exterior backdrop copies, never as visible city skyline.
 bool isChildRoadModel(std::string_view path);
+// True when a child-world ref's full model (MODL) is already a LOD proxy (lod\* or *LOD.nif):
+// city worldspaces only place these outside the walls as cheap interior-only exterior backdrops
+// (e.g. Capital Whiterun Expansion's 0WRIntLodStables / 0WRIntLodGateTar / 0WRIntLodDrawBridge),
+// never as real interior city architecture to project back into Tamriel.
+bool isChildLodProxyModel(std::string_view path);
 
 // Child-world refs that repeat a parent-world ref: cities place their gates, walls, and backdrop
 // rocks in both worlds; LOD and stand-ins draw them once.

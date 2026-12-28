@@ -65,8 +65,8 @@ namespace {
 	bool fromChild(const RefOutcome& o, const world::Worldspace* parent, const ParentLodStandIns& ps)
 	{
 		return o.world && o.world != parent && o.ref && o.base &&
-			!isChildRoadModel(o.base->model) && !isChildLandscapeGround(o.base->model) &&
-			!ps.contains(*o.ref, *o.base);
+			!isChildRoadModel(o.base->model) && !isChildLodProxyModel(o.base->model) &&
+			!isChildLandscapeGround(o.base->model) && !ps.contains(*o.ref, *o.base);
 	}
 
 	constexpr float kCell = 4096.0f;

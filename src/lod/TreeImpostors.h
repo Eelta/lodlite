@@ -20,7 +20,7 @@ namespace lodlite::lod {
 enum class TreeDetail { Near, Far };
 
 struct TreeBakeConfig {
-	TreeCloudSettings nearCards{8, 2}, farCards{4, 2};
+	TreeCloudSettings nearCards{16, 2}, farCards{8, 2};
 	float pbrVertexOcclusion = 1;  // ShadeSettings::pbrVertexOcclusion, as the user's game has it
 	float farResolution = 0.5f;  // of image.maxSize, which is the near pixels along the tree's largest side
 	// Unlit albedo + gentle linear-space crown self-AO: the sun and sky come from the game's shader
@@ -48,6 +48,14 @@ uint64_t treeBakeKey(const TreeBakeConfig& cfg);
 struct TreeCard {
 	render::BakedView image;  // depth left empty
 	float offset = 0;         // the card's plane: distance from the model origin along image.view.dir
+	bool wood = false;        // trunk and branches, else leaves
+	float lean = 0;           // leaf cards: how far (radians) normals tip toward the viewer (TreeLight)
+
+	// Vertex normal of the quad seen from the front (looking along image.view.dir) or from behind,
+	// which decides what the baked normals mean there. Wood is mirrored: it faces the viewer from
+	// either side. Leaves are lit by where they are in the crown, the same on both sides and on
+	// cards that cross, but for the lean: an upright normal tips toward whoever looks.
+	render::Vec3 vertexNormal(bool behind) const;
 };
 
 struct TreeImpostor {

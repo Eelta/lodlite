@@ -228,7 +228,7 @@ std::vector<ChildWorldLod> childWorldLod(const world::WorldModel& model, uint32_
 			if (b == model.bases.end() || !objectLodCandidate(b->second.kind) || b->second.model.empty() || !p.alwaysPresent())
 				continue;
 			++w.candidates;
-			if (isExactOrigin(p))
+			if (isExactOrigin(p) || isChildLodProxyModel(b->second.model))
 				continue;
 			const uint64_t ck = packCell(p.cell());
 			populated.insert(ck);
@@ -254,6 +254,28 @@ std::vector<ChildWorldLod> childWorldLod(const world::WorldModel& model, uint32_
 						if (populated.contains(nk) && w.cells.insert(nk).second)
 							queue.push_back(nk);
 					}
+			}
+			// Bound the connected footprint to the bounding box of its navmeshed playable cells:
+			// walled-city worldspaces only navmesh inside the walls (and city expansions navmesh
+			// any new playable districts they add), so un-navmeshed outer backdrop cells placed
+			// outside the city walls are not projected over the parent world's exterior.
+			if (!c->navmCells.empty()) {
+				int minX = INT_MAX, maxX = INT_MIN, minY = INT_MAX, maxY = INT_MIN;
+				bool anyNavm = false;
+				for (const uint64_t ck : w.cells) {
+					if (!c->navmCells.contains(ck))
+						continue;
+					const auto [cx, cy] = unpackCell(ck);
+					minX = std::min(minX, cx), maxX = std::max(maxX, cx);
+					minY = std::min(minY, cy), maxY = std::max(maxY, cy);
+					anyNavm = true;
+				}
+				if (anyNavm) {
+					std::erase_if(w.cells, [&](uint64_t ck) {
+						const auto [cx, cy] = unpackCell(ck);
+						return cx < minX || cx > maxX || cy < minY || cy > maxY;
+					});
+				}
 			}
 			for (auto& [rid, p] : c->refs) {
 				auto b = model.bases.find(p.base);
@@ -798,6 +820,31 @@ bool isChildRoadModel(std::string_view path)
 		p.find("\\landscape\\roads\\") != std::string::npos;
 }
 
+bool isChildLodProxyModel(std::string_view path)
+{
+	if (path.empty())
+		return false;
+	const std::string p = vfs::normalizePath(path);
+	if (p.starts_with("lod\\") || p.starts_with("meshes\\lod\\") || p.find("\\lod\\") != std::string::npos)
+		return true;
+	const std::string st = twinModelStem(path);
+	if (st.ends_with("_lod"))
+		return true;
+	if (const size_t pos = st.rfind("_lod_"); pos != std::string::npos && pos + 5 < st.size() &&
+		std::isdigit(static_cast<unsigned char>(st[pos + 5])))
+		return true;
+	if (st.size() > 3 && st.ends_with("lod")) {
+		if (std::isdigit(static_cast<unsigned char>(st[st.size() - 4])))
+			return true;
+		std::string_view raw = path;
+		if (const size_t dot = raw.rfind('.'); dot != std::string_view::npos)
+			raw = raw.substr(0, dot);
+		if (raw.size() >= 3 && raw.ends_with("LOD"))
+			return true;
+	}
+	return false;
+}
+
 void ParentTwins::addParentRef(const world::Placement* r)
 {
 	if (strict_) {
@@ -965,7 +1012,7 @@ std::optional<RefOutcome> classifyRef(const ChunkRequest& req, const ChunkRef& c
 	else if (r->switchable) o.kind = K::Switchable;
 	else if (world == req.world && r->isFullLod()) o.kind = K::FullLod;
 	else if (req.dynamicRefs && req.dynamicRefs->contains(id)) o.kind = K::Dynamic;
-	else if (world != req.world && (isChildRoadModel(base.model) || twins.contains(r))) o.kind = K::Duplicate;
+	else if (world != req.world && (isChildRoadModel(base.model) || isChildLodProxyModel(base.model) || twins.contains(r))) o.kind = K::Duplicate;
 	else if (o.model.empty() && base.kind == world::BaseKind::Tree && !base.model.empty()) o.kind = K::Tree;
 	else if (o.model.empty()) o.kind = K::NoLodModel;
 	else if (generated && (!meshes.get(o.model) || (!brokenLodFallback && meshes.size(o.model) * r->scale < req.autoLod->minSize[lodLevelIndex(req.level)]))) {

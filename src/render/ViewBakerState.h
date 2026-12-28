@@ -28,8 +28,7 @@ cbuffer ViewCB : register(b0) {
 cbuffer MatCB : register(b1) {
 	float alphaRef; uint flags; float2 uvScale;
 	float2 uvOffset; float greenSign; float pbrGamma;
-	float lightAmbient; float lightDirect; float crownNormalBlend; float crownWrap;
-	float crownLift; float3 matPad;
+	float lightAmbient; float lightDirect; float crownNormalBlend; float crownLift;
 };
 Texture2D diffuseTex : register(t0);
 Texture2D normalTex : register(t1);
@@ -78,8 +77,7 @@ struct MatCB {
 	uint32_t flags;
 	float uvScale[2], uvOffset[2];
 	float greenSign, pbrGamma;
-	float lightAmbient, lightDirect, crownNormalBlend, crownWrap;
-	float crownLift, pad[3];
+	float lightAmbient, lightDirect, crownNormalBlend, crownLift;
 };
 
 inline float dot(const Vec3& a, const Vec3& b) { return a[0] * b[0] + a[1] * b[1] + a[2] * b[2]; }
@@ -321,7 +319,6 @@ struct ViewBaker::State {
 			d.mat.lightAmbient = cfg.lightAmbient;
 			d.mat.lightDirect = cfg.lightDirect;
 			d.mat.crownNormalBlend = (crown.valid && isLeafMesh(mt)) ? cfg.crownNormalBlend : 0.0f;
-			d.mat.crownWrap = cfg.crownWrap;
 			d.mat.crownLift = cfg.crownLift;
 			d.diffuse = texture(mt.textures[0]);
 			d.normal = texture(mt.textures[1]);

@@ -59,14 +59,16 @@ PSOut ps(PSIn i) {
 		}
 	}
 	if (crownNormalBlend > 0) {
-		// The crown as one round volume: its normal turns with the way across it and leans up. The
-		// leaf's own normal stays as detail on the side the crown's is on.
+		// The crown as one round volume: its normal points out from the centre line and leans up. It
+		// depends on where the leaf is and not on the view, so cards that cross are lit alike where
+		// they meet. The leaf's own normal stays as detail, on the side the crown's is on.
 		float level = saturate((i.wpos.z - crownLo.z) / max(crownHi.z - crownLo.z, 1.0)) * 15;
 		uint below = (uint)level, above = min(below + 1, 15);
 		float reach = lerp(crownReach[below / 4][below % 4], crownReach[above / 4][above % 4], level - below);
-		float turn = clamp(dot(i.wpos - crownCentre.xyz, float3(vRight.xy, 0)) / reach, -1, 1) * crownWrap;
-		float3 crown = normalize(float3(sin(turn), 0, cos(turn)) + toCam(float3(0, 0, 1)) * crownLift * (0.6 + 0.8 * level / 15));
-		if (crown.z < 0) n.z = -n.z;
+		float2 outward = (i.wpos.xy - crownCentre.xy) / reach;
+		outward /= max(length(outward), 1);
+		float3 crown = toCam(normalize(float3(outward, crownLift * (0.85 + 0.3 * level / 15))));
+		if (dot(n, crown) < 0) n = -n;
 		n = normalize(lerp(n, crown, crownNormalBlend));
 	} else if (n.z < 0.20) {
 		n.z = 0.20;

@@ -119,6 +119,7 @@ struct Worldspace {
 	std::vector<ReplacedRef> replacedRefs;
 	std::unordered_map<uint64_t, uint32_t> cellLocations;              // (x<<32 | y) -> LCTN FormID (CELL XLCN, for BOS [Forms|Location])
 	std::unordered_map<uint64_t, std::vector<uint32_t>> cellRegions;   // (x<<32 | y) -> REGN FormIDs (CELL XCLR, for BOS [Forms|Region])
+	std::unordered_set<uint64_t> navmCells;                            // packed (x<<32 | y) cells containing an active (non-deleted) NAVM record
 };
 
 // LCTN: location hierarchy (EDID + parent LCTN PNAM), used for BOS location filters.

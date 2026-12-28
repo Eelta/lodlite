@@ -11,65 +11,109 @@ namespace {
 	constexpr float kSun = 1.0f, kAmbient = 0.35f;  // about a clear day's share of sky light
 	constexpr float kPi = std::numbers::pi_v<float>;
 	constexpr float kGamma = 1.6f;          // the shaders' step from lit colour to radiance
-	constexpr double kOvercastWeight = 2;   // against 1 for each sun
+	constexpr double kOvercastWeight = 3, kFrontWeight = 3;  // against 1 for the sun beside or behind, where a mismatch shows least
 	constexpr double kMinGain = 0.4, kMaxGain = 3;
-	constexpr uint32_t kPixelStep = 2;      // every other pixel each way is plenty for a mean
+	constexpr int kScreen = 128;            // pixels along the tree when its cards are looked at
 
-	// What object LOD makes of some cards: as TreeLight::Surface::light.
-	std::vector<Rgb> cardLight(const TreeImpostor& tree, const std::vector<size_t>& cards)
+	// What object LOD makes of a set of cards: as TreeLight::Surface::light, for the leaf cards and the
+	// wood cards. Only what is seen counts, each view through a depth buffer.
+	struct CardLight {
+		std::vector<Rgb> leaf, wood;
+	};
+	CardLight cardLight(const TreeImpostor& tree, size_t first, size_t last)
 	{
 		const auto& lights = treeLights();
-		std::vector<Rgb> sum(lights.size());
-		double total = 0;
-		for (size_t ci : cards) {
-			const render::BakedView& card = tree.cards[ci].image;
-			const auto& [dir, up] = card.view;
+		CardLight out{std::vector<Rgb>(lights.size()), std::vector<Rgb>(lights.size())};
+		auto dot = [](const render::Vec3& a, const render::Vec3& b) { return a[0] * b[0] + a[1] * b[1] + a[2] * b[2]; };
+
+		render::Vec3 lo{1e30f, 1e30f, 1e30f}, hi{-1e30f, -1e30f, -1e30f};
+		float density = 0;
+		for (size_t i = first; i < last; ++i) {
+			const auto& card = tree.cards[i].image;
+			const auto& r = card.rect;
+			if (!card.color.width || !card.color.height || r.top <= r.bottom || r.right <= r.left)
+				continue;
 			const auto right = card.view.right();
-			struct Side {
-				double weight;
-				float facing;  // -1: seen from behind, where the normals are mirrored
-				std::vector<std::array<float, 3>> suns;  // in the card's space
-			};
-			std::vector<Side> sides;
-			for (auto& v : treeLightViews()) {
-				const float f = v.dir[0] * dir[0] + v.dir[1] * dir[1] + v.dir[2] * dir[2];
-				Side s{std::abs(f), f < 0 ? -1.0f : 1.0f, {}};
-				for (auto& l : lights) {
-					const auto sun = l.towardSun(v);
-					auto along = [&](const render::Vec3& a) { return sun[0] * a[0] + sun[1] * a[1] + sun[2] * a[2]; };
-					s.suns.push_back({along(right), along(up), -along(dir) * s.facing});
-				}
-				sides.push_back(std::move(s));
-			}
-			const float unit = (card.rect.top - card.rect.bottom) / card.color.height;
-			for (uint32_t y = 0; y < card.color.height; y += kPixelStep) {
-				const float vertex = kCardBrightness * cardShade((card.rect.top - (y + 0.5f) * unit) * up[2] + tree.cards[ci].offset * dir[2], tree);
-				for (uint32_t x = 0; x < card.color.width; x += kPixelStep) {
-					const uint8_t* c = card.color.at(x, y);
-					if (c[3] < 128)
-						continue;
-					const uint8_t* m = card.normal.at(x, y);
-					const float n[3] = {m[0] / 127.5f - 1, m[1] / 127.5f - 1, m[2] / 127.5f - 1};
-					Rgb base;
-					for (int k = 0; k < 3; ++k)
-						base[k] = c[k] / 255.0 * vertex;
-					for (auto& s : sides) {
-						for (size_t l = 0; l < lights.size(); ++l) {
-							const float facing = std::max(0.0f, n[0] * s.suns[l][0] + n[1] * s.suns[l][1] + n[2] * s.suns[l][2]);
-							const double lit = (facing * lights[l].sun + lights[l].ambient) * s.weight;
-							for (int k = 0; k < 3; ++k)
-								sum[l][k] += base[k] * lit;
-						}
-						total += s.weight;
+			const auto& [dir, up] = card.view;
+			const float offset = tree.cards[i].offset;
+			for (float px : {r.left, r.right})
+				for (float py : {r.bottom, r.top})
+					for (int c = 0; c < 3; ++c) {
+						const float v = right[c] * px + up[c] * py + dir[c] * offset;
+						lo[c] = std::min(lo[c], v), hi[c] = std::max(hi[c], v);
 					}
+			density = std::max(density, card.color.height / (r.top - r.bottom));
+		}
+		if (lo[0] > hi[0])
+			return out;
+		const render::Vec3 mid{(lo[0] + hi[0]) * 0.5f, (lo[1] + hi[1]) * 0.5f, (lo[2] + hi[2]) * 0.5f};
+		const float extent = std::max(std::hypot(hi[0] - lo[0], hi[1] - lo[1], hi[2] - lo[2]), 1.0f);
+		const float scale = kScreen / extent;
+		constexpr int half = kScreen / 2 + 2, side = 2 * half;
+		const uint32_t step = static_cast<uint32_t>(std::clamp(density / scale / 1.3f, 1.0f, 1024.0f));
+
+		struct Seen {
+			float depth = 1e30f;
+			uint32_t card = 0, x = 0, y = 0;
+		};
+		std::array<double, 2> pixels{};
+		std::vector<Seen> screen;
+		for (auto& v : treeLightViews()) {
+			const auto across = v.right();
+			screen.assign(size_t(side) * side, {});
+			for (size_t i = first; i < last; ++i) {
+				const auto& image = tree.cards[i].image;
+				if (!image.color.width || !image.color.height || image.rect.top <= image.rect.bottom)
+					continue;
+				const float offset = tree.cards[i].offset;
+				const auto right = image.view.right();
+				const auto& [dir, up] = image.view;
+				const float unit = (image.rect.top - image.rect.bottom) / image.color.height;
+				for (uint32_t y = 0; y < image.color.height; y += step)
+					for (uint32_t x = 0; x < image.color.width; x += step) {
+						if (image.color.at(x, y)[3] < 128)
+							continue;
+						const float px = image.rect.left + (x + 0.5f) * unit, py = image.rect.top - (y + 0.5f) * unit;
+						const render::Vec3 p{right[0] * px + up[0] * py + dir[0] * offset - mid[0],
+							right[1] * px + up[1] * py + dir[1] * offset - mid[1],
+							right[2] * px + up[2] * py + dir[2] * offset - mid[2]};
+						const int sx = half + static_cast<int>(std::floor(dot(p, across) * scale)), sy = half + static_cast<int>(std::floor(dot(p, v.up) * scale));
+						if (sx < 0 || sy < 0 || sx >= side || sy >= side)
+							continue;
+						if (auto& s = screen[size_t(sy) * side + sx]; dot(p, v.dir) < s.depth)
+							s = {dot(p, v.dir), static_cast<uint32_t>(i), x, y};
+					}
+			}
+			for (auto& s : screen) {
+				if (s.depth == 1e30f)
+					continue;
+				const TreeCard& card = tree.cards[s.card];
+				const auto right = card.image.view.right();
+				const auto& [dir, up] = card.image.view;
+				const uint8_t* c = card.image.color.at(s.x, s.y);
+				const uint8_t* m = card.image.normal.at(s.x, s.y);
+				const float unit = (card.image.rect.top - card.image.rect.bottom) / card.image.color.height;
+				const float vertex = kCardBrightness * cardShade((card.image.rect.top - (s.y + 0.5f) * unit) * up[2] + card.offset * dir[2], tree);
+				// The tangent frame the game gets: the card's axes, squared up to the vertex normal.
+				const render::Vec3 facing = card.vertexNormal(dot(v.dir, dir) < 0);
+				const float along = dot(up, facing), unitUp = 1 / std::sqrt(std::max(1 - along * along, 1e-6f));
+				const float nx = m[0] / 127.5f - 1, ny = (m[1] / 127.5f - 1) * unitUp, nz = m[2] / 127.5f - 1 - ny * along;
+				const render::Vec3 n{right[0] * nx + up[0] * ny + facing[0] * nz, right[1] * nx + up[1] * ny + facing[1] * nz, right[2] * nx + up[2] * ny + facing[2] * nz};
+				auto& sum = card.wood ? out.wood : out.leaf;
+				for (size_t l = 0; l < lights.size(); ++l) {
+					const double lit = std::max(0.0f, dot(n, lights[l].towardSun(v))) * lights[l].sun + lights[l].ambient;
+					for (int k = 0; k < 3; ++k)
+						sum[l][k] += c[k] / 255.0 * vertex * lit;
 				}
+				++pixels[card.wood];
 			}
 		}
-		if (total > 0)
-			for (auto& l : sum)
-				for (double& c : l)
-					c /= total;
-		return sum;
+		for (auto [sum, count] : {std::pair{&out.leaf, pixels[0]}, {&out.wood, pixels[1]}})
+			if (count > 0)
+				for (auto& l : *sum)
+					for (double& c : l)
+						c /= count;
+		return out;
 	}
 }
 
@@ -98,7 +142,7 @@ const std::vector<render::View>& treeLightViews()
 	return views;
 }
 
-CrownShape crownShape(const TreeLight& model)
+float leafLean(const TreeLight& model, float crownLift)
 {
 	const auto& s = model.leaf.pixels > 0 ? model.leaf : model.all;
 	const double overcast = luminance(s.light[0]);
@@ -108,50 +152,41 @@ CrownShape crownShape(const TreeLight& model)
 			(b == 0 ? front : back) += std::max(0.0, luminance(s.light[l]) - overcast);
 	const double through = front > 0 ? std::clamp(back / front, 0.0, 1.0) : 0.0;
 
-	// The light a full tree passes on reaches every leaf, which one normal per pixel cannot do for a
-	// level sun. Leaning up comes closest, as such a normal takes light from all sides; turning
-	// further than kMaxWrap would only trade an even crown for a dark edge in front light.
-	constexpr float kSolidLift = 0.4f, kThroughLift = 2.0f;
-	constexpr float kMinWrap = 1.05f, kMaxWrap = 1.6f;
-	CrownShape shape{kMinWrap, static_cast<float>(std::lerp(kSolidLift, kThroughLift, through))};
-	auto backToFront = [&](float wrap) {
-		constexpr int kSteps = 32;
-		const float unit = 1 / std::hypot(1.0f, shape.lift);
+	// An upright normal takes the same light from all sides; tipped toward the viewer, more with the
+	// sun behind them and less with it behind the tree.
+	auto backToFront = [](float tip) {
 		double f = 0, b = 0;
 		for (auto& l : treeLights())
-			if (l.bearing == 0 && l.sun > 0)
-				for (int i = 0; i < kSteps; ++i) {
-					const float level = std::cos(l.elevation) * std::cos((i + 0.5f) / kSteps * wrap), up = std::sin(l.elevation) * shape.lift;
-					f += std::max(0.0f, up + level) * unit, b += std::max(0.0f, up - level) * unit;
-				}
+			if (l.sun > 0 && l.bearing == 0)
+				f += std::max(0.0f, std::sin(l.elevation + tip)), b += std::max(0.0f, std::sin(l.elevation - tip));
 		return b / f;
 	};
-	while (shape.wrap < kMaxWrap && backToFront(shape.wrap) < through)
-		shape.wrap += 0.05f;
-	return shape;
+	constexpr float kMostTip = 0.8f;
+	float tip = 0;
+	while (tip < kMostTip && backToFront(tip) > through)
+		tip += 0.01f;
+	// The leaves seen are on the near half of the crown, whose normals point at the viewer a little already.
+	constexpr float kToward = 0.3f;
+	return std::max(0.0f, tip - std::atan2(kToward, std::max(crownLift, 1e-4f)));
 }
 
-void matchLight(TreeImpostor& tree, size_t first, size_t last, const std::vector<bool>& wood, const TreeLight& model)
+void matchLight(TreeImpostor& tree, size_t first, size_t last, const TreeLight& model)
 {
-	std::vector<size_t> leafCards, woodCards;
-	for (size_t i = first; i < last; ++i)
-		(wood[i - first] ? woodCards : leafCards).push_back(i);
-	// A trunk drawn in a leaf shape (or the reverse) has nothing of its own to be measured against.
-	if (model.wood.pixels <= 0)
-		leafCards.insert(leafCards.end(), woodCards.begin(), woodCards.end()), woodCards.clear();
-	else if (model.leaf.pixels <= 0)
-		woodCards.insert(woodCards.end(), leafCards.begin(), leafCards.end()), leafCards.clear();
-
-	for (auto [cards, target] : {std::pair{&leafCards, &model.leaf}, {&woodCards, &model.wood}}) {
-		if (cards->empty() || target->pixels <= 0)
+	const CardLight cards = cardLight(tree, first, last);
+	for (bool wood : {false, true}) {
+		const auto& now = wood ? cards.wood : cards.leaf;
+		// A trunk drawn in a leaf shape (or the reverse) has nothing of its own to be measured against.
+		const auto* target = wood ? &model.wood : &model.leaf;
+		if (target->pixels <= 0)
+			target = &model.all;
+		if (target->pixels <= 0 || luminance(now[0]) <= 0)
 			continue;
-		const auto now = cardLight(tree, *cards);
 		// The factor on the cards' colours that brings some lights right on average.
 		auto fit = [&](auto&& value, auto&& counts) {
 			double sum = 0, weights = 0;
 			for (size_t l = 0; l < now.size(); ++l)
 				if (counts(l)) {
-					const double w = l == 0 ? kOvercastWeight : 1;
+					const double w = l == 0 ? kOvercastWeight : treeLights()[l].bearing == 0 ? kFrontWeight : 1;
 					sum += w * std::log(std::max(value(target->light[l]), 1e-6) / std::max(value(now[l]), 1e-6));
 					weights += w;
 				}
@@ -164,7 +199,9 @@ void matchLight(TreeImpostor& tree, size_t first, size_t last, const std::vector
 		Rgb gain;
 		for (int c = 0; c < 3; ++c)
 			gain[c] = std::clamp(bright * fit([c](const Rgb& v) { return v[c]; }, facing), kMinGain, kMaxGain);
-		for (size_t i : *cards) {
+		for (size_t i = first; i < last; ++i) {
+			if (tree.cards[i].wood != wood)
+				continue;
 			auto& rgba = tree.cards[i].image.color.rgba;
 			for (size_t p = 0; p < rgba.size(); ++p)
 				if (p % 4 != 3)
