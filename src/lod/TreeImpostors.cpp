@@ -270,11 +270,57 @@ const TreeImpostor* TreeImpostorCache::find(const std::string& model) const
 	return it == trees_.end() ? nullptr : it->second.get();
 }
 
+void TreeImpostorCache::releaseImages()
+{
+	baker_->clearTextures();
+	std::error_code ec;
+	for (auto& [path, tree] : trees_) {
+		if (!tree || !tree->imagesLoaded())
+			continue;
+		const auto file = dir_ / std::format("{:016x}.bin", tree->key);
+		if (!std::filesystem::is_regular_file(file, ec))
+			continue;  // disk cache write failed earlier: keep pixels in memory
+		for (auto& card : tree->cards) {
+			std::vector<uint8_t>().swap(card.image.color.rgba);
+			std::vector<uint8_t>().swap(card.image.normal.rgba);
+		}
+	}
+}
+
 const TreeImpostor* TreeImpostorCache::get(const std::string& model)
 {
 	const std::string path = meshPath(model);
-	if (auto it = trees_.find(path); it != trees_.end())
-		return it->second.get();
+	if (auto it = trees_.find(path); it != trees_.end()) {
+		if (!it->second || it->second->imagesLoaded())
+			return it->second.get();
+		// Reload card pixel buffers from the on-disk cache (or re-bake if missing) without
+		// moving the TreeImpostor or double-counting stats.
+		TreeImpostor& existing = *it->second;
+		const auto file = dir_ / std::format("{:016x}.bin", existing.key);
+		std::error_code ec;
+		if (std::filesystem::is_regular_file(file, ec)) {
+			TreeImpostor tmp;
+			tmp.key = existing.key;
+			if (deserialize(readFile(file), tmp) && tmp.cards.size() == existing.cards.size()) {
+				existing.cards = std::move(tmp.cards);
+				return &existing;
+			}
+		}
+		auto bytes = assets_.read(path);
+		auto meshes = bytes ? nif::readMeshes(*bytes) : std::nullopt;
+		if (meshes && pbr_)
+			pbr_->apply(*meshes, path);
+		if (!meshes || meshes->empty())
+			return nullptr;
+		const auto t0 = std::chrono::steady_clock::now();
+		bakeTreeCards(existing, *baker_, *meshes, cfg_);
+		stats_.bakeSeconds += secondsSince(t0);
+		if (existing.cards.empty())
+			return nullptr;
+		if (auto z = serialize(existing); !z.empty())
+			tryReplaceFile(file, z);
+		return &existing;
+	}
 	auto& slot = trees_[path];
 
 	auto bytes = assets_.read(path);

@@ -534,7 +534,10 @@ PbrLodTextureStats writePbrLodTextures(const std::set<std::string>& sources, con
 	};
 	const std::vector<std::string> list(all.begin(), all.end());
 	std::vector<Result> results(list.size());
-	parallelFor(list.size(), threads, [&](size_t i) {
+	// Cap concurrent 4K DDS decode/re-encode workers so high-core CPUs do not spike multi-GB
+	// transient buffers while waiting on the single GPU BC7 encoder.
+	const unsigned texThreads = std::min(threadCount(threads), 8u);
+	parallelFor(list.size(), texThreads, [&](size_t i) {
 		const std::string& src = list[i];
 		Result& r = results[i];
 		const uint64_t stamp = assets.stamp(src);
@@ -680,7 +683,10 @@ TilingLodTextureStats writeTilingLodTextures(const std::set<std::string>& source
 	};
 	const std::vector<std::string> list(all.begin(), all.end());
 	std::vector<Result> results(list.size());
-	parallelFor(list.size(), threads, [&](size_t i) {
+	// Cap concurrent 4K DDS decode/re-encode workers so high-core CPUs do not spike multi-GB
+	// transient buffers while waiting on the single GPU BC7 encoder.
+	const unsigned texThreads = std::min(threadCount(threads), 8u);
+	parallelFor(list.size(), texThreads, [&](size_t i) {
 		const std::string& src = list[i];
 		Result& r = results[i];
 		const uint64_t stamp = assets.stamp(src);
@@ -822,7 +828,10 @@ TilingLodTextureStats writeOpaqueTilingLodTextures(const std::set<std::string>& 
 	};
 	const std::vector<std::string> list(all.begin(), all.end());
 	std::vector<Result> results(list.size());
-	parallelFor(list.size(), threads, [&](size_t i) {
+	// Cap concurrent 4K DDS decode/re-encode workers so high-core CPUs do not spike multi-GB
+	// transient buffers while waiting on the single GPU BC7 encoder.
+	const unsigned texThreads = std::min(threadCount(threads), 8u);
+	parallelFor(list.size(), texThreads, [&](size_t i) {
 		const std::string& src = list[i];
 		Result& r = results[i];
 		const uint64_t stamp = assets.stamp(src);

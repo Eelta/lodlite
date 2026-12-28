@@ -137,6 +137,9 @@ public:
 	// Texture paths that could not be read or decoded so far (reported, drawn white / flat).
 	const std::vector<std::string>& missingTextures() const;
 
+	// Releases cached GPU textures so multi-world builds do not accumulate VRAM/commit memory.
+	void clearTextures();
+
 private:
 	struct State;
 	std::unique_ptr<State> s_;

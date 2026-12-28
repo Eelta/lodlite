@@ -744,6 +744,10 @@ WorldLodStats buildWorldLod(const WorldLodInputs& in, const WorldLodConfig& cfg,
 			replaceFile(listFile, std::vector<uint8_t>(4, 0));
 		}
 	}
+	// Tree atlas DDS pages are now on disk; drop raw card RGBA buffers and ViewBaker GPU
+	// textures before the parallel chunk build (chunk building only reads card geometry/UVs).
+	if (in.impostors)
+		in.impostors->releaseImages();
 
 	struct Job {
 		ChunkKey key;

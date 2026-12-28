@@ -313,4 +313,12 @@ std::vector<BakedView> ViewBaker::bakeParts(const std::vector<nif::Mesh>& meshes
 	return out;
 }
 
+void ViewBaker::clearTextures()
+{
+	std::lock_guard lock(s_->g.contextMutex);
+	s_->textures.clear();
+	s_->g.context->ClearState();
+	s_->g.context->Flush();
+}
+
 }
