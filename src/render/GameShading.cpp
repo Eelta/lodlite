@@ -44,7 +44,7 @@ float3 multiBounceAo(float3 base, float ao) {
 	return max(ao, ((ao * a + b) * ao + c) * ao);
 }
 
-GameOut game(PSIn i) {
+GameOut game(PSIn i, bool clockwise : SV_IsFrontFace) {
 	float4 d = diffuseTex.Sample(samp, i.uv);
 	float a = d.a;
 	if (flags & kVertexAlpha) a *= i.col.a;
@@ -54,7 +54,7 @@ GameOut game(PSIn i) {
 	float3 dpx = ddx(i.cam), dpy = ddy(i.cam);
 	float3 geo = normalize(-cross(dpx, dpy));
 	float3 n = (flags & kHasNormals) ? normalize(i.nrm) : geo;
-	if (terms & kLod) clip(n.z);  // a card is two single-sided quads: only the one facing here is drawn
+	if ((terms & kLod) && clockwise) discard;  // single-sided, as in game: a card is two quads back to back
 	float gloss = 1;
 	if (flags & kNormalMap) {
 		float4 map = normalTex.Sample(samp, i.uv);

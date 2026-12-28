@@ -9,6 +9,7 @@
 #include <zlib.h>
 
 #include <algorithm>
+#include <cmath>
 #include <array>
 #include <chrono>
 #include <cstring>
@@ -20,7 +21,7 @@ namespace lodlite::lod {
 namespace {
 	// Bump when the baked images change meaning (shader, resolve, layout): old cache files
 	// then no longer match any key.
-	constexpr uint64_t kBakeVersion = 9;  // 9: normals and colours fitted to the game's light on the full tree (TreeLight); 8: billboard cloud (each leaf on one card), near and far sets, coverage-preserving cut; 7: fixed tangent-space normal map frame + 3D crown-envelope normal blend + 1.85 PBR gamma; 6: unlit albedo + linear crown AO, camera-Z-only normal flip, 3 views (60 deg); 5: light from above baked in, front + side views; 4: skinned shapes in bind pose, inactive switch children left out; 2: Tree_Anim vertex alpha is sway, not opacity; 3: PBR albedo gamma
+	constexpr uint64_t kBakeVersion = 10;  // 10: compact cards, crown normals by position; 9: normals and colours fitted to the game's light on the full tree (TreeLight); 8: billboard cloud (each leaf on one card), near and far sets, coverage-preserving cut; 7: fixed tangent-space normal map frame + 3D crown-envelope normal blend + 1.85 PBR gamma; 6: unlit albedo + linear crown AO, camera-Z-only normal flip, 3 views (60 deg); 5: light from above baked in, front + side views; 4: skinned shapes in bind pose, inactive switch children left out; 2: Tree_Anim vertex alpha is sway, not opacity; 3: PBR albedo gamma
 	constexpr uint32_t kMagic = 0x4C4C5449;  // "ITLL"
 	constexpr uint32_t kLightSize = 128;  // pixels of the renders a tree's light is measured on
 
@@ -40,7 +41,7 @@ namespace {
 		const auto& im = c.image;
 		return {kBakeVersion, uint64_t(c.nearCards.leafCards), uint64_t(c.nearCards.woodCards), uint64_t(c.farCards.leafCards), uint64_t(c.farCards.woodCards),
 			uint64_t(c.farResolution * 1000), uint64_t(im.maxSize), uint64_t(im.supersample), uint64_t(im.padding), uint64_t(im.dilatePasses), uint64_t(im.greenUp),
-			uint64_t(im.pbrAlbedoGamma * 1000), uint64_t(im.crownOcclusion * 1000), uint64_t(im.crownNormalBlend * 1000), uint64_t(im.lightAmbient * 1000),
+			uint64_t(im.pbrAlbedoGamma * 1000), uint64_t(im.crownOcclusion * 1000), uint64_t(im.crownNormalBlend * 1000), uint64_t(im.crownLift * 1000), uint64_t(im.lightAmbient * 1000),
 			uint64_t(im.lightDirect * 1000), uint64_t(c.pbrVertexOcclusion * 1000)};
 	}
 
@@ -97,6 +98,8 @@ namespace {
 		for (auto& card : t.cards) {
 			const render::BakedView& v = card.image;
 			w.put(card.offset);
+			w.put(uint8_t{card.wood});
+			w.put(card.lean);
 			w.put(v.view);
 			w.put(v.rect);
 			w.put(v.color.width);
@@ -134,6 +137,8 @@ namespace {
 		for (uint32_t i = 0; i < count && r.ok; ++i) {
 			TreeCard card;
 			card.offset = r.get<float>();
+			card.wood = r.get<uint8_t>() != 0;
+			card.lean = r.get<float>();
 			render::BakedView& v = card.image;
 			v.view = r.get<render::View>();
 			v.rect = r.get<render::ViewRect>();
@@ -151,6 +156,15 @@ namespace {
 
 }
 
+render::Vec3 TreeCard::vertexNormal(bool behind) const
+{
+	const auto& [dir, up] = image.view;
+	if (wood)
+		return behind ? dir : render::Vec3{-dir[0], -dir[1], -dir[2]};
+	const float c = std::cos(lean), s = behind ? std::sin(lean) : -std::sin(lean);
+	return {-dir[0] * c + up[0] * s, -dir[1] * c + up[1] * s, -dir[2] * c + up[2] * s};
+}
+
 void bakeTreeCards(TreeImpostor& tree, render::ViewBaker& baker, const std::vector<nif::Mesh>& meshes, const TreeBakeConfig& cfg)
 {
 	std::array<float, 3> lo{1e30f, 1e30f, 1e30f}, hi{-1e30f, -1e30f, -1e30f};
@@ -166,7 +180,7 @@ void bakeTreeCards(TreeImpostor& tree, render::ViewBaker& baker, const std::vect
 		return;
 	tree.bottom = lo[2], tree.top = hi[2];
 	const TreeLight light = measureLight(baker, meshes, {kLightSize, render::ShadedAs::FullModel, std::nullopt, cfg.pbrVertexOcclusion});
-	const CrownShape crown = crownShape(light);
+	const float lean = leafLean(light, cfg.image.crownLift);
 
 	auto addSet = [&](const TreeCloudSettings& set, float resolution) {
 		const auto cloud = treeCloud(meshes, set);
@@ -175,10 +189,8 @@ void bakeTreeCards(TreeImpostor& tree, render::ViewBaker& baker, const std::vect
 			parts.push_back(c.part);
 		render::BakeSettings image = cfg.image;
 		image.pixelsPerUnit = (cfg.image.maxSize - 2.0f * cfg.image.padding) * resolution / size;
-		image.crownWrap = crown.wrap, image.crownLift = crown.lift;
 		auto baked = baker.bakeParts(meshes, parts, image);
 		const size_t first = tree.cards.size();
-		std::vector<bool> wood;
 		for (size_t i = 0; i < baked.size(); ++i) {
 			const auto& rgba = baked[i].color.rgba;
 			bool drawn = false;
@@ -187,10 +199,9 @@ void bakeTreeCards(TreeImpostor& tree, render::ViewBaker& baker, const std::vect
 			if (!drawn)
 				continue;
 			baked[i].depth = {};
-			tree.cards.push_back({std::move(baked[i]), cloud[i].offset});
-			wood.push_back(cloud[i].wood);
+			tree.cards.push_back({std::move(baked[i]), cloud[i].offset, cloud[i].wood, cloud[i].wood ? 0 : lean});
 		}
-		matchLight(tree, first, tree.cards.size(), wood, light);
+		matchLight(tree, first, tree.cards.size(), light);
 	};
 	addSet(cfg.nearCards, 1);
 	tree.nearCount = static_cast<uint32_t>(tree.cards.size());

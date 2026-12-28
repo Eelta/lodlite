@@ -34,11 +34,9 @@ TreeLight measureLight(render::ViewBaker& baker, const std::vector<nif::Mesh>& m
 
 double luminance(const Rgb& c);
 
-// BakeSettings::crownWrap and crownLift for a tree that looks like this.
-struct CrownShape {
-	float wrap = 0, lift = 0;
-};
-CrownShape crownShape(const TreeLight& model);
+// TreeCard::lean for the leaves of a tree that looks like this, with normals baked at 'crownLift'
+// (BakeSettings).
+float leafLean(const TreeLight& model, float crownLift);
 
 // Vertex colour of a card at height z: a little darker at the foot, where the tree meets the ground.
 // Kept near white: Community Shaders' Skylighting takes dark vertex colours for occlusion.
@@ -51,7 +49,7 @@ inline float cardShade(float z, const TreeImpostor& tree)
 
 // Scales the colours of the tree's cards [first, last), leaves and wood apart, so that over all lights
 // and sides object LOD draws them as bright and in the same tint as the game draws the model.
-void matchLight(TreeImpostor& tree, size_t first, size_t last, const std::vector<bool>& wood, const TreeLight& model);
+void matchLight(TreeImpostor& tree, size_t first, size_t last, const TreeLight& model);
 
 // Community Shaders' "Vertex AO Strength" as the user has it (SettingsUser.json); its default without.
 float pbrVertexOcclusion(const vfs::AssetSource& assets);

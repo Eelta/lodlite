@@ -55,8 +55,7 @@ namespace {
 			std::array<float, 2>{uv.u0, uv.v1}, {uv.u1, uv.v1}, {uv.u1, uv.v0}, {uv.u0, uv.v0}};
 
 		for (int side = 0; side < 2; ++side) {
-			const float sign = side == 0 ? -1.0f : 1.0f;
-			const std::array<float, 3> nrm{sign * v.dir[0], sign * v.dir[1], sign * v.dir[2]};
+			const std::array<float, 3> nrm = card.vertexNormal(side == 1);
 			const uint32_t b = static_cast<uint32_t>(out.verts.size());
 			for (int k = 0; k < 4; ++k)
 				out.verts.push_back({pts[k], uvs[k], nrm, cardShade(pts[k][2], tree)});

@@ -124,6 +124,11 @@ namespace {
 			int32_t x, y;
 			std::vector<uint32_t> regions;
 		};
+		struct CellNavm {
+			uint32_t world, id;
+			int32_t x, y;
+			bool deleted = false;
+		};
 		std::vector<std::pair<uint32_t, BaseObject>> bases;
 		std::vector<std::pair<uint32_t, MaterialObject>> materials;
 		std::vector<std::pair<uint32_t, TextureSet>> textureSets;
@@ -133,6 +138,7 @@ namespace {
 		std::vector<World> worlds;
 		std::vector<CellLoc> cellLocs;
 		std::vector<CellRegs> cellRegs;
+		std::vector<CellNavm> cellNavms;
 		std::vector<Ref> refs;
 		std::vector<uint32_t> landWorlds;
 		std::vector<uint32_t> questRefs;  // REFRs targeted by QUST ALFR aliases or VMAD script properties
@@ -409,6 +415,12 @@ namespace {
 					out.cellLocs.push_back({world, cx, cy, loc});
 				if (hasGrid && hasXclr)
 					out.cellRegs.push_back({world, cx, cy, std::move(regs)});
+			} else if (ctx.world && r.type == sig("NAVM") && ctx.cell) {
+				const uint32_t world = global(ctx.world);
+				const uint32_t id = global(r.formId);
+				if (world && id)
+					if (const auto cg = cellGrid.find(ctx.cell); cg != cellGrid.end())
+						out.cellNavms.push_back({world, id, cg->second[0], cg->second[1], (r.flags & RecFlag::Deleted) != 0});
 			} else if (ctx.world && r.type == sig("REFR")) {
 				const uint32_t world = global(ctx.world);
 				const uint32_t id = global(r.formId);
@@ -531,6 +543,7 @@ WorldModel build(const LoadOrder& lo, BuildStats* stats)
 	BuildStats s;
 	s.plugins = lo.size();
 	std::unordered_set<uint32_t> questRefs;
+	std::unordered_map<uint32_t, std::unordered_map<uint32_t, uint64_t>> activeNavms;  // world -> navmId -> packed cell
 	for (size_t pi = 0; pi < data.size(); ++pi) {  // load order: later plugins override
 		auto& d = data[pi];
 		if (isGeneratedLodPlugin(lo.entry(pi).plugin.name())) {
@@ -585,6 +598,15 @@ WorldModel build(const LoadOrder& lo, BuildStats* stats)
 			const uint64_t ck = (uint64_t{static_cast<uint32_t>(cr.x)} << 32) | static_cast<uint32_t>(cr.y);
 			m.worlds[cr.world].cellRegions[ck] = std::move(cr.regions);
 		}
+		for (auto& cn : d.cellNavms) {
+			if (cn.deleted) {
+				if (auto wit = activeNavms.find(cn.world); wit != activeNavms.end())
+					wit->second.erase(cn.id);
+			} else {
+				const uint64_t ck = (uint64_t{static_cast<uint32_t>(cn.x)} << 32) | static_cast<uint32_t>(cn.y);
+				activeNavms[cn.world][cn.id] = ck;
+			}
+		}
 		for (auto& r : d.refs) {
 			auto& ws = m.worlds[r.world];
 			if (const auto prev = ws.refs.find(r.id); prev != ws.refs.end()) {
@@ -599,6 +621,11 @@ WorldModel build(const LoadOrder& lo, BuildStats* stats)
 			++m.worlds[w].landRecords;  // counts overrides too; exact LAND winners come with terrain
 		questRefs.insert(d.questRefs.begin(), d.questRefs.end());
 		d = {};
+	}
+	for (auto& [wid, navms] : activeNavms) {
+		auto& cells = m.worlds[wid].navmCells;
+		for (auto& [nid, ck] : navms)
+			cells.insert(ck);
 	}
 	// The engine keeps a listed reference large only while its winning record comes from a
 	// master-flagged plugin: one overridden by a plain or ESL-flagged plugin resolves to 0 in its

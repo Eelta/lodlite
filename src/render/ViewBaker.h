@@ -57,11 +57,9 @@ struct BakeSettings {
 	// distant trees get cohesive lighting even when a mod's leaves have flat-card or inverted
 	// normals. 0: the model's own normals only.
 	float crownNormalBlend = 0;
-	// That normal: how far it turns from facing the viewer at the centre line to the crown's edge
-	// (radians), and how much it leans up against that level part (0.6 to 1.4 of it, foot to top).
-	// Leaves that let light through take more of both (lod/TreeLight).
-	float crownWrap = 1.5707964f;
-	float crownLift = 0.4f;
+	// How much that normal leans up against pointing outwards at the crown's edge (0.85 to 1.15 of
+	// it, foot to top). Mostly up: a tree's leaves are lit about alike all across it.
+	float crownLift = 4.0f;
 	// Light from straight above baked into the albedo, as in TexGen's billboards (the engine
 	// lights tree cards with an up normal, so the shape of the crown must be in the image):
 	// rgb *= lightAmbient + lightDirect * max(0, normal . up). 1 / 0: unlit.

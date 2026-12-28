@@ -1,5 +1,5 @@
 cmake_minimum_required(VERSION 3.24)
-project(lodlite VERSION 0.8.3 LANGUAGES CXX)
+project(lodlite VERSION 0.8.5 LANGUAGES CXX)
 
 # lodlite in game: engine fixes LOD depends on, stand-ins, mid ring, dynamic LOD, and occlusion.
 # Skyrim SE 1.5.97-only port (synced to upstream v0.8.3-alpha 1d8e3a8, which is

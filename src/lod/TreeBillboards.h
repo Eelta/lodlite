@@ -9,7 +9,7 @@
 namespace lodlite::lod {
 
 // Bump when billboard mesh geometry changes independently of atlas textures (invalidates tree chunks).
-inline constexpr uint32_t kTreeBillboardVersion = 4;  // 4: brighter vertex colours, no soft light flag; 3: billboard cloud
+inline constexpr uint32_t kTreeBillboardVersion = 5;  // 5: leaf cards lit alike from both sides; 4: brighter vertex colours, no soft light flag; 3: billboard cloud
 
 struct BillboardStyle {
 	std::string diffuse, normal;      // atlas paths as the game loads them (textures\\...)
