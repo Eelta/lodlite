@@ -263,8 +263,11 @@ namespace {
 				std::println("{}: up to date, same inputs as the last build (--force 1 builds anyway); {:.1f} s", world, secondsSince(tw));
 				return 0;
 			}
-			if (a.terrainOnly)
+			if (a.terrainOnly) {
+				const auto worldParts = keyPartsForWorld(world);
+				const uint64_t inputsKey = lod::worldLodInputsKey(lod::worldLodSharedKey(worldParts), world);
 				return buildTerrainOnly(world, reason, inputsKey);
+			}
 			builtAny_ = true;
 			auto& p = parts();
 			const auto worldParts = keyPartsForWorld(world);
