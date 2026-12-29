@@ -97,7 +97,7 @@ class Lodlite(mobase.IPluginTool):
         return "Updates lodlite's distant LOD from the load order before the game starts (and from the Tools menu)."
 
     def version(self) -> mobase.VersionInfo:
-        return mobase.VersionInfo(0, 9, 1, mobase.ReleaseType.ALPHA)
+        return mobase.VersionInfo(0, 10, 0, mobase.ReleaseType.ALPHA)
 
     def displayName(self) -> str:
         return "lodlite: Update LOD"
@@ -123,6 +123,11 @@ class Lodlite(mobase.IPluginTool):
                 "map_lod32",
                 "Generate Object LOD 32 (.32.bto) for 3D world map mods (ACMOS / A Quality World Map / uLockedObjectMapLOD=32). Leave off for Flat World Map Framework (FWMF) / paper maps",
                 False,
+            ),
+            mobase.PluginSetting(
+                "seasons",
+                "Generate seasonal LOD (WIN/SPR/SUM/AUT) automatically when Seasons of Skyrim is installed",
+                True,
             ),
             mobase.PluginSetting(
                 "exclude_worlds",
@@ -331,6 +336,8 @@ class Lodlite(mobase.IPluginTool):
             args += ["--terrain-vertex-colors", "0"]
         if self._bool_setting("map_lod32", False):
             args += ["--map-lod32", "1"]
+        if not self._bool_setting("seasons", True):
+            args += ["--seasons", "0"]
         exclude_worlds = str(self._setting("exclude_worlds") or "").strip()
         if exclude_worlds:
             args += ["--exclude-worlds", exclude_worlds]

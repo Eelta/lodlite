@@ -258,7 +258,8 @@ nif::NifAnimationInfo DynamicModelIndex::inspect(const std::string& meshPath, co
 
 DynamicSelection collectDynamicRefs(const world::WorldModel& model, const world::Worldspace& world,
 	const std::vector<ChildWorldLod>& merged, const LodModelIndex* lodModels,
-	const DynamicModelIndex& dynamicModels, const vfs::AssetSource& assets)
+	const DynamicModelIndex& dynamicModels, const vfs::AssetSource& assets,
+	const WinterSnowContext* winterSnow)
 {
 	DynamicSelection sel;
 	const auto refs = worldRefs(&world, merged);
@@ -453,18 +454,28 @@ DynamicSelection collectDynamicRefs(const world::WorldModel& model, const world:
 		++sel.stats.animated;
 	}
 
+	if (winterSnow) {
+		for (auto& e : sel.entries) {
+			if (!(e.flags & DynamicFlag::UseBaseSwaps))
+				continue;
+			if (const auto bit = model.bases.find(e.baseId); bit != model.bases.end() &&
+				winterSnow->wantsCloneSnow(e.refId, e.baseId, bit->second))
+				e.flags |= DynamicFlag::WinterSnow;
+		}
+	}
+
 	sel.stats.total = sel.entries.size();
 	sel.stats.excludedFromStatic = sel.staticExclusions.size();
 	return sel;
 }
 
-std::string dynamicListPath(std::string_view world)
+std::string dynamicListPath(std::string_view world, SeasonId season)
 {
-	return std::format("lodlite\\{}.dynamic", vfs::normalizePath(world));
+	return std::format("lodlite\\{}{}.dynamic", vfs::normalizePath(world), seasonFileSuffix(season));
 }
 
 DynamicStats writeDynamicList(const fs::path& out, const world::WorldModel& model, std::string_view world,
-	const DynamicSelection& sel, const RotationConvention& rotation)
+	const DynamicSelection& sel, const RotationConvention& rotation, SeasonId season)
 {
 	DynamicStats st = sel.stats;
 	struct Line {
@@ -505,7 +516,7 @@ DynamicStats writeDynamicList(const fs::path& out, const world::WorldModel& mode
 	for (const auto& l : lines)
 		text += l.text;
 
-	const fs::path file = pathBelow(out, dynamicListPath(world));
+	const fs::path file = pathBelow(out, dynamicListPath(world, season));
 	if (readText(file) == text)
 		return st;
 	replaceFile(file, text);
@@ -513,16 +524,16 @@ DynamicStats writeDynamicList(const fs::path& out, const world::WorldModel& mode
 	return st;
 }
 
-bool removeDynamicList(const fs::path& out, std::string_view world)
+bool removeDynamicList(const fs::path& out, std::string_view world, SeasonId season)
 {
 	std::error_code ec;
-	return fs::remove(pathBelow(out, dynamicListPath(world)), ec);
+	return fs::remove(pathBelow(out, dynamicListPath(world, season)), ec);
 }
 
-bool dynamicListCurrent(const fs::path& out, std::string_view world)
+bool dynamicListCurrent(const fs::path& out, std::string_view world, SeasonId season)
 {
 	std::error_code ec;
-	return fs::exists(pathBelow(out, dynamicListPath(world)), ec);
+	return fs::exists(pathBelow(out, dynamicListPath(world, season)), ec);
 }
 
 }

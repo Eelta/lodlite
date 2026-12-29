@@ -15,6 +15,7 @@
 // installed tile's normal map (PenguLOD lerps it from the installed mesh's slope; we read no
 // heights there), else straight up.
 #include "LodSettings.h"
+#include "Seasons.h"
 #include "TerrainMaterial.h"
 #include "Image.h"
 #include "LinearImage.h"
@@ -84,6 +85,8 @@ struct TerrainBakeInputs {
 	std::string world;
 	TerrainMaterial fallback;  // defaultTerrainMaterial
 	TerrainTextureCache& textures;
+	SeasonId season = SeasonId::Default;
+	const std::unordered_map<uint32_t, uint32_t>* ltexSwaps = nullptr;  // Seasons LTEX -> LTEX swaps
 };
 
 struct TerrainBakeStats {

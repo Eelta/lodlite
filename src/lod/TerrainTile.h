@@ -7,6 +7,7 @@
 // cell whose water is above some of the tile's ground in it (cells without LAND: the world's
 // default height).
 #include "LodSettings.h"
+#include "Seasons.h"
 #include "world/Terrain.h"
 
 #include <array>
@@ -53,16 +54,16 @@ struct TerrainTile {
 // xLODGen's tiles. Throws std::invalid_argument when the resolution does not fit the lattice.
 std::optional<TerrainTile> buildTerrainTile(const world::Terrain& terrain, int level, int x, int y, const TerrainTileConfig& cfg = {});
 
-// meshes\terrain\<world>\<world>.<level>.<x>.<y>.btr
-std::string terrainTilePath(std::string_view world, int level, int x, int y);
-// textures\terrain\<world>\<world>.<level>.<x>.<y>.dds (normal: _n.dds), as the tile names them.
-std::string terrainTexturePath(std::string_view world, int level, int x, int y, bool normal = false);
+// meshes\terrain\<world>\<world>.<level>.<x>.<y>[.<SUF>].btr
+std::string terrainTilePath(std::string_view world, int level, int x, int y, SeasonId season = SeasonId::Default);
+// textures\terrain\<world>\<world>.<level>.<x>.<y>[.<SUF>][_n].dds, as the tile names them.
+std::string terrainTexturePath(std::string_view world, int level, int x, int y, bool normal = false, SeasonId season = SeasonId::Default);
 
 // The tile as a .btr: UVs over the node (v down, as the engine's and xLODGen's terrain textures),
-// textures textures\terrain\<world>\<world>.<level>.<x>.<y>.dds + _n, water cells in one shape
+// textures textures\terrain\<world>\<world>.<level>.<x>.<y>[.<SUF>].dds + _n, water cells in one shape
 // per height with one segment per cell at level 4 (the engine hides a loaded cell's water), in one
 // shape above, as xLODGen writes them.
-std::vector<uint8_t> writeTerrainTile(const TerrainTile& tile, std::string_view world, int level, int x, int y);
+std::vector<uint8_t> writeTerrainTile(const TerrainTile& tile, std::string_view world, int level, int x, int y, SeasonId season = SeasonId::Default);
 
 // A terrain LOD tile as stored (.btr, ours or another tool's): the land shape and the water
 // cells (shapes with no shader property, any number of cells each). Other shapes (the backdrops some

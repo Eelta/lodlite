@@ -24,11 +24,13 @@ namespace {
 	}
 
 	// Cells whose stand-in model is on disk ("<x>.<y>.nif" in the world's folder), sorted.
-	std::vector<std::pair<int, int>> standInCellsOnDisk(const fs::path& out, std::string_view world)
+	std::vector<std::pair<int, int>> standInCellsOnDisk(const fs::path& out, std::string_view world, SeasonId season)
 	{
 		std::vector<std::pair<int, int>> cells;
 		std::error_code ec;
-		for (auto& e : fs::directory_iterator(out / standInFolder(world), ec)) {
+		for (auto& e : fs::directory_iterator(out / standInFolder(world, season), ec)) {
+			if (!e.is_regular_file(ec))
+				continue;
 			const std::string n = pathU8(e.path().stem());  // "<x>.<y>"
 			const size_t dot = n.find('.');
 			int x = 0, y = 0;
@@ -231,14 +233,16 @@ std::vector<TreeInstance> childWorldTrees(const ChunkStats& stats, const world::
 	return r;
 }
 
-std::string standInFolder(std::string_view world)
+std::string standInFolder(std::string_view world, SeasonId season)
 {
-	return std::format("meshes\\lodlite\\standins\\{}", world);
+	if (season == SeasonId::Default)
+		return std::format("meshes\\lodlite\\standins\\{}", world);
+	return std::format("meshes\\lodlite\\standins\\{}\\{}", world, seasonSuffix(season));
 }
 
-std::string standInModelPath(std::string_view world, int x, int y)
+std::string standInModelPath(std::string_view world, int x, int y, SeasonId season)
 {
-	return std::format("{}\\{}.{}.nif", standInFolder(world), x, y);
+	return std::format("{}\\{}.{}.nif", standInFolder(world, season), x, y);
 }
 
 std::array<float, 3> standInOrigin(int x, int y)
@@ -246,17 +250,33 @@ std::array<float, 3> standInOrigin(int x, int y)
 	return {(x + 0.5f) * kCell, (y + 0.5f) * kCell, 0.0f};
 }
 
-void removeStandInModels(const fs::path& out, std::string_view world, int cx, int cy)
+void removeStandInModels(const fs::path& out, std::string_view world, int cx, int cy, SeasonId season)
 {
 	std::error_code ec;
 	for (int i = 0; i < 4; ++i)
 		for (int j = 0; j < 4; ++j)
-			fs::remove(out / standInModelPath(world, cx + i, cy + j), ec);
+			fs::remove(out / standInModelPath(world, cx + i, cy + j, season), ec);
 }
 
-size_t writeStandInModels(const fs::path& out, std::string_view world, int cx, int cy, const std::vector<nif::LodShape>& shapes)
+size_t copyStandInModelsFromDefault(const fs::path& out, std::string_view world, int cx, int cy, SeasonId season)
 {
-	removeStandInModels(out, world, cx, cy);
+	removeStandInModels(out, world, cx, cy, season);
+	size_t copied = 0;
+	std::error_code ec;
+	for (int i = 0; i < 4; ++i)
+		for (int j = 0; j < 4; ++j) {
+			const fs::path src = out / standInModelPath(world, cx + i, cy + j, SeasonId::Default);
+			if (!fs::exists(src, ec))
+				continue;
+			replaceFile(out / standInModelPath(world, cx + i, cy + j, season), readFile(src));
+			++copied;
+		}
+	return copied;
+}
+
+size_t writeStandInModels(const fs::path& out, std::string_view world, int cx, int cy, const std::vector<nif::LodShape>& shapes, SeasonId season)
+{
+	removeStandInModels(out, world, cx, cy, season);
 	// Split by segment (cell), compacting vertices per cell.
 	std::map<uint8_t, std::vector<nif::LodShape>> cells;
 	for (auto& src : shapes) {
@@ -299,23 +319,23 @@ size_t writeStandInModels(const fs::path& out, std::string_view world, int cx, i
 	}
 	for (auto& [seg, list] : cells) {
 		const int x = cx + seg / 4, y = cy + seg % 4;
-		const fs::path file = out / standInModelPath(world, x, y);
+		const fs::path file = out / standInModelPath(world, x, y, season);
 		replaceFile(file, nif::writeStaticModel(list, standInOrigin(x, y), std::format("lodlite standin {} {},{}", world, x, y)));
 	}
 	return cells.size();
 }
 
-std::string standInListPath(std::string_view world)
+std::string standInListPath(std::string_view world, SeasonId season)
 {
-	return std::format("lodlite\\{}.standins", world);
+	return std::format("lodlite\\{}{}.standins", world, seasonFileSuffix(season));
 }
 
-StandInList writeStandInList(const fs::path& out, std::string_view world)
+StandInList writeStandInList(const fs::path& out, std::string_view world, SeasonId season)
 {
 	StandInList res;
-	const auto cells = standInCellsOnDisk(out, world);
+	const auto cells = standInCellsOnDisk(out, world, season);
 	res.cells = cells.size();
-	const fs::path file = out / standInListPath(world);
+	const fs::path file = out / standInListPath(world, season);
 	std::error_code ec;
 	if (cells.empty()) {
 		res.written = fs::remove(file, ec);
@@ -331,10 +351,10 @@ StandInList writeStandInList(const fs::path& out, std::string_view world)
 	return res;
 }
 
-bool standInListCurrent(const fs::path& out, std::string_view world)
+bool standInListCurrent(const fs::path& out, std::string_view world, SeasonId season)
 {
 	std::error_code ec;
-	return fs::exists(out / standInListPath(world), ec) || standInCellsOnDisk(out, world).empty();
+	return fs::exists(out / standInListPath(world, season), ec) || standInCellsOnDisk(out, world, season).empty();
 }
 
 bool removeStandInPlugin(const fs::path& out)

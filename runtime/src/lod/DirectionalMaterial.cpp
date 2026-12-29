@@ -1,4 +1,5 @@
 #include "lod/DirectionalMaterial.h"
+#include "lod/Seasons.h"
 
 #include <cmath>
 
@@ -31,8 +32,14 @@ namespace lodlite::lod
 		if (!material)
 			return DirectionalMaterial::kNone;
 		const auto& d = material->directionalData;
-		if (!d.singlePass)
+		if (!d.singlePass) {
+			// Seasons of Skyrim mutates TESObjectSTAT::data.materialObj in-place to its multipass
+			// snow shader (SOS_WIN_SnowMaterialObjectMP) when Prefer Multipass = true; project the
+			// matching single-pass snow shader onto MidRing/DynamicLod clones instead of leaving them bare.
+			if (material == MultiPassWinterSnowShader())
+				return ApplyWinterSnow(a_copy, a_base);
 			return DirectionalMaterial::kMultipass;
+		}
 
 		// The engine divides as is; a zero scale would give inf, so 1 like XPMF.
 		const float noise = d.noiseUVScale > 0.0f ? d.noiseUVScale : 1.0f;

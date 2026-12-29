@@ -133,6 +133,8 @@ namespace {
 		std::vector<std::pair<uint32_t, MaterialObject>> materials;
 		std::vector<std::pair<uint32_t, TextureSet>> textureSets;
 		std::vector<std::pair<uint32_t, uint32_t>> landTextures;
+		std::vector<std::pair<uint32_t, LandTextureInfo>> landTextureInfo;
+		std::vector<std::pair<uint32_t, std::string>> materialTypes;
 		std::vector<std::pair<uint32_t, Location>> locations;
 		std::vector<std::pair<uint32_t, std::string>> regions;
 		std::vector<World> worlds;
@@ -264,7 +266,7 @@ namespace {
 				++out.unresolved;
 			return g;
 		};
-		auto topFilter = [](Sig label) { return label == sig("WRLD") || label == sig("MATO") || label == sig("TXST") || label == sig("LTEX") || label == sig("LCTN") || label == sig("REGN") || label == sig("QUST") || kindOf(label).has_value(); };
+		auto topFilter = [](Sig label) { return label == sig("WRLD") || label == sig("MATO") || label == sig("MATT") || label == sig("TXST") || label == sig("LTEX") || label == sig("LCTN") || label == sig("REGN") || label == sig("QUST") || kindOf(label).has_value(); };
 		std::unordered_map<uint32_t, std::array<int, 2>> cellGrid;  // file-local CELL formId -> XCLC grid
 
 		plugin.walk(topFilter, [&](const RecordView& r, const WalkContext& ctx) {
@@ -283,9 +285,11 @@ namespace {
 							b.lod[l] = zstr(f.subspan(l * 260, 260));
 					else if (t == sig("MODS"))
 						b.alternates = readAlternates(f, global);
-					else if (t == sig("DNAM") && *kind == BaseKind::Static && f.size() >= 8) {  // max angle (f32), MATO
+					else if (t == sig("DNAM") && *kind == BaseKind::Static && f.size() >= 8) {  // max angle (f32), MATO, optional flags (u32)
 						if (const uint32_t mato = rd<uint32_t>(f, 4))
 							b.material = global(mato);
+						if (f.size() >= 12)
+							b.snowObject = (rd<uint32_t>(f, 8) & 1u) != 0;
 					} else if (t == sig("OBND") && f.size() >= 12) {
 						for (size_t k = 0; k < 6; ++k)
 							b.bounds[k] = rd<int16_t>(f, k * 2);
@@ -316,16 +320,34 @@ namespace {
 				if (!id)
 					return;
 				out.textureSets.emplace_back(id, readTextureSet(r.data()));
+			} else if (r.type == sig("MATT") && ctx.topLabel == r.type) {
+				const uint32_t id = global(r.formId);
+				if (!id)
+					return;
+				std::string name;
+				forEachField(r.data(), [&](Sig t, std::span<const uint8_t> f) {
+					if (t == sig("MNAM"))
+						name = zstr(f);
+				});
+				out.materialTypes.emplace_back(id, std::move(name));
 			} else if (r.type == sig("LTEX") && ctx.topLabel == r.type) {
 				const uint32_t id = global(r.formId);
 				if (!id)
 					return;
 				uint32_t set = 0;
+				LandTextureInfo info;
 				forEachField(r.data(), [&](Sig t, std::span<const uint8_t> f) {
-					if (t == sig("TNAM") && f.size() >= 4)
+					if (t == sig("EDID"))
+						info.editorId = zstr(f);
+					else if (t == sig("TNAM") && f.size() >= 4)
 						set = lo.globalize(idx, rd<uint32_t>(f, 0));
+					else if (t == sig("MNAM") && f.size() >= 4)
+						info.materialType = lo.globalize(idx, rd<uint32_t>(f, 0));
+					else if (t == sig("GNAM") && f.size() >= 4 && rd<uint32_t>(f, 0) != 0)
+						info.hasGrass = true;
 				});
 				out.landTextures.emplace_back(id, set);
+				out.landTextureInfo.emplace_back(id, std::move(info));
 			} else if (r.type == sig("LCTN") && ctx.topLabel == r.type) {
 				const uint32_t id = global(r.formId);
 				if (!id)
@@ -591,6 +613,10 @@ WorldModel build(const LoadOrder& lo, BuildStats* stats)
 			m.textureSets[id] = std::move(ts);
 		for (auto& [id, set] : d.landTextures)
 			m.landTextures[id] = set;
+		for (auto& [id, info] : d.landTextureInfo)
+			m.landTextureInfo[id] = std::move(info);
+		for (auto& [id, name] : d.materialTypes)
+			m.materialTypes[id] = std::move(name);
 		for (auto& [id, loc] : d.locations)
 			m.locations[id] = std::move(loc);
 		for (auto& [id, edid] : d.regions)

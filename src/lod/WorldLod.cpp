@@ -52,6 +52,7 @@ namespace {
 	// The whole-build check's own version: bumped for a code change the inputs key cannot see but
 	// whose chunk hashes already single out the chunks it changes, so the next run does the chunk
 	// check once and rebuilds only those (kBuildVersion would rebuild every chunk).
+	// 22: Seasons of Skyrim multi-season LOD support (WIN/SPR/SUM/AUT terrain/object/tree/MidRing/DynamicLod/StandIns + Winter dynamic snow shader);
 	// 21: omit permanently InitiallyDisabled refs from DynamicLod NightGlow overlays + preserve clampMode/noSpecular/glow/softLighting/rimPower on city stand-in shapes + sanitize NaN/extreme XCLW/VHGT;
 	// 20: force alpha=255 on non-atlased opaque LOD diffuse textures whose source carries low/zero alpha (fixes invisible PBR/vanilla tiling LOD walls, roofs, columns, ice floes, and glaciers under LOD_Objects alpha test);
 	// 19: exclude child-world LOD-proxy backdrop models (lod\*, *LOD.nif) and bound merged child-world footprints to their navmeshed playable city area (fixes CWE exterior stables/gate/bridge stand-in leaks);
@@ -73,7 +74,7 @@ namespace {
 	// 3: dynamic LOD clutter filter tightened (sky clouds, fog, river rapids, lanterns, grain mills);
 	// 2: chunk hash covers the auto-LOD settings of generated models (outputs built while it did not
 	// kept chunks whose generated models changed); 1: alternate textures (MODS) on LOD shapes.
-	constexpr uint64_t kInputsVersion = 21;
+	constexpr uint64_t kInputsVersion = 22;
 	// Bump when the same inputs would produce different chunk files (builder or writer
 	// changes): every chunk is then rebuilt once.
 	constexpr uint64_t kBuildVersion = 32;  // 32: LOD4-only -LargeRef shapes + 512px mip-sliced tiling LOD textures and 512px PBR LOD cap; 31: dynamic/animated/quest-switched refs promoted to lodlite\<world>.dynamic and excluded from static chunks; 30: shapes with no normal map get textures\lodlite\flat_n.dds; 29: chunk hash covers the terrain each clipped ref reaches (was the chunk + 3 cells); 28: atlas keys planned after clipping (no slot for a part clipped away); 27: objsnowHD of 26 reverted; 25: ground-blend skirts left out (groundBlendShape); 24: objects with no LOD model get one simplified from the full model (AutoLod); 23: models drawn as the game does (skinned shapes posed, active NiSwitchNode child only); 22: -LargeRef shapes hold the mid ring (MidRing: RNAM of every plugin); 21: large refs overridden by a non-master plugin are not large; 20: object LOD atlas; 19: refs ordered and hashed by FormKey, dress inputs hashed; 18: large-ref extra data named DOLRED; 17: TexGen-rule LOD textures stitched by lodlite; 16: snow / ash cover shapes; 15: small rock clutter left out; 13: ground clip depth 16 (was 128); 12: and under the water; 11: triangles under the terrain clipped; 10: LOD-only textures follow the PBR patcher (9: stand-in models get a BSFadeNode root)
@@ -99,6 +100,7 @@ namespace {
 	struct Manifest {
 		uint64_t atlas = 0;        // tree atlas hash
 		uint32_t atlasPages = 0;   // number of tree atlas pages (0 when no tree atlas)
+		bool atlasReused = false;  // seasonal pass reusing Default's tree atlas
 		uint64_t objectAtlas = 0;  // ObjectAtlas::generation the slot ids belong to
 		int64_t occlusionCells = -1;  // -1: legacy manifest (require .tvdt); 0: world has no occlusion cells
 		std::map<ChunkKey, ManifestEntry> chunks;
@@ -153,6 +155,12 @@ namespace {
 				s >> m.atlasPages;
 				continue;
 			}
+			if (tag == "atlasreused") {
+				int v = 0;
+				s >> v;
+				m.atlasReused = v != 0;
+				continue;
+			}
 			if (tag == "objatlas") {
 				s >> std::hex >> m.objectAtlas;
 				continue;
@@ -189,6 +197,8 @@ namespace {
 	void saveManifest(const fs::path& p, const Manifest& m)
 	{
 		std::string text = std::format("atlas {:016x}\natlaspages {}\nobjatlas {:016x}\n", m.atlas, m.atlasPages, m.objectAtlas);
+		if (m.atlasReused)
+			text += "atlasreused 1\n";
 		if (m.occlusionCells >= 0)
 			std::format_to(std::back_inserter(text), "occlusion {}\n", m.occlusionCells);
 		std::map<std::string, uint32_t> number;
@@ -222,9 +232,9 @@ namespace {
 	}
 }
 
-std::string objectChunkPath(std::string_view world, int level, int x, int y)
+std::string objectChunkPath(std::string_view world, int level, int x, int y, SeasonId season)
 {
-	return std::format("meshes\\terrain\\{}\\objects\\{}", vfs::normalizePath(world), chunkFileName(world, level, x, y));
+	return std::format("meshes\\terrain\\{}\\objects\\{}", vfs::normalizePath(world), chunkFileName(world, level, x, y, season));
 }
 
 namespace {
@@ -251,12 +261,15 @@ namespace {
 	}
 }
 
-std::string treeAtlasPath(std::string_view world, uint32_t page)
+std::string treeAtlasPath(std::string_view world, uint32_t page, SeasonId season)
 {
-	return treeAtlasPagePath(std::format("textures\\lodlite\\trees\\{}.dds", vfs::normalizePath(world)), page, false);
+	return treeAtlasPagePath(std::format("textures\\lodlite\\trees\\{}{}.dds", vfs::normalizePath(world), seasonFileSuffix(season)), page, false);
 }
 
-std::string manifestPath(std::string_view world) { return std::format("lodlite\\{}{}", vfs::normalizePath(world), kManifestSuffix); }
+std::string manifestPath(std::string_view world, SeasonId season)
+{
+	return std::format("lodlite\\{}{}{}", vfs::normalizePath(world), seasonFileSuffix(season), kManifestSuffix);
+}
 
 std::string inputsPath(std::string_view world) { return std::format("lodlite\\{}.inputs", vfs::normalizePath(world)); }
 
@@ -357,6 +370,7 @@ WorldLodKeyParts worldLodSharedKeyParts(const vfs::AssetSource& assets, const st
 		h.add(choices.terrain != nullptr);
 		parts.options = h.h;
 	}
+	parts.seasons = choices.seasonsKey.value_or(0);
 	return parts;
 }
 
@@ -371,6 +385,7 @@ uint64_t worldLodSharedKey(const WorldLodKeyParts& parts)
 		.add(parts.bos)
 		.add(parts.terrain)
 		.add(parts.options)
+		.add(parts.seasons)
 		.h;
 }
 
@@ -390,9 +405,45 @@ UnusedLodTextures removeUnusedLodTextures(const fs::path& out)
 		removeUnusedTilingLodTextures(out, *used), removeUnusedOpaqueTilingLodTextures(out, *used)};
 }
 
+size_t removeSeasonWorldLod(const fs::path& out, std::string_view world, SeasonId season)
+{
+	if (season == SeasonId::Default)
+		return 0;
+	size_t n = 0;
+	std::error_code ec;
+	const std::string w = vfs::normalizePath(world);
+	const std::string sufLow = lower(seasonFileSuffix(season));  // ".win"
+	n += removeTerrainLod(out, world, season);
+	// Seasonal .bto chunks in meshes\terrain\<w>\objects\ matching *.<suf>.bto
+	for (auto& e : fs::directory_iterator(pathBelow(out, std::format("meshes\\terrain\\{}\\objects", w)), ec)) {
+		const std::string name = lower(pathU8(e.path().filename()));
+		if (name.ends_with(sufLow + ".bto"))
+			n += fs::remove(e.path(), ec) ? 1 : 0;
+	}
+	// Seasonal stand-in folder meshes\lodlite\standins\<w>\<SUF>
+	{
+		const auto r = fs::remove_all(pathBelow(out, standInFolder(world, season)), ec);
+		n += r == static_cast<std::uintmax_t>(-1) ? 0 : static_cast<size_t>(r);
+	}
+	// Seasonal manifests/lists and tree list
+	for (const std::string& f : {manifestPath(world, season), treeListPath(world, season), ringListPath(world, season),
+			 dynamicListPath(world, season), standInListPath(world, season)})
+		n += fs::remove(pathBelow(out, f), ec) ? 1 : 0;
+	// Seasonal tree atlas pages: textures\lodlite\trees\<w>.<suf>[.<page>][_n].dds
+	const std::string treePrefix = w + sufLow;
+	for (auto& e : fs::directory_iterator(pathBelow(out, "textures\\lodlite\\trees"), ec)) {
+		const std::string name = lower(pathU8(e.path().filename()));
+		if (name.starts_with(treePrefix + ".") || name.starts_with(treePrefix + "_n."))
+			n += fs::remove(e.path(), ec) ? 1 : 0;
+	}
+	return n;
+}
+
 size_t removeWorldLod(const fs::path& out, std::string_view world)
 {
 	size_t n = 0;
+	for (SeasonId s : kAllSeasons)
+		n += removeSeasonWorldLod(out, world, s);
 	std::error_code ec;
 	auto removeTree = [&](const std::string& dataPath) {
 		const auto r = fs::remove_all(pathBelow(out, dataPath), ec);
@@ -449,6 +500,8 @@ std::string worldLodRebuildReason(const fs::path& out, std::string_view world, u
 			std::string ptag;
 			WorldLodKeyParts old{};
 			if (in >> ptag >> std::hex >> old.version >> old.plugins >> old.assets >> old.texGen >> old.pbr >> old.bos >> old.terrain >> old.options && ptag == "parts") {
+				if (!(in >> std::hex >> old.seasons))
+					old.seasons = 0;
 				std::string diff;
 				auto add = [&](const char* name, uint64_t a, uint64_t b, const std::string& detail = {}) {
 					if (a != b) {
@@ -463,6 +516,9 @@ std::string worldLodRebuildReason(const fs::path& out, std::string_view world, u
 				std::string bosDetail;
 				if (old.bos != parts->bos && check.bosChanged && !check.bosChanged->empty())
 					bosDetail = formatChangedList(*check.bosChanged, check.bosChanged->size());
+				std::string seasonsDetail;
+				if (old.seasons != parts->seasons && check.seasonsChanged && !check.seasonsChanged->empty())
+					seasonsDetail = formatChangedList(*check.seasonsChanged, check.seasonsChanged->size());
 				add("version", old.version, parts->version);
 				add("plugins", old.plugins, parts->plugins, pluginsDetail);
 				add("assets", old.assets, parts->assets);
@@ -471,11 +527,27 @@ std::string worldLodRebuildReason(const fs::path& out, std::string_view world, u
 				add("bos", old.bos, parts->bos, bosDetail);
 				add("terrain", old.terrain, parts->terrain);
 				add("options", old.options, parts->options);
+				add("seasons", old.seasons, parts->seasons, seasonsDetail);
 				if (!diff.empty())
 					return "inputs changed: " + diff;
 			}
 		}
 		return "inputs changed";
+	}
+	// Read optional "seasons WIN,AUT" line recorded by the last build.
+	std::vector<SeasonId> builtSeasons;
+	{
+		std::string line;
+		while (std::getline(in, line)) {
+			if (line.starts_with("seasons ")) {
+				for (const auto& tok : splitTrimmed(std::string_view(line).substr(8), ',')) {
+					if (iequals(tok, "WIN")) builtSeasons.push_back(SeasonId::Winter);
+					else if (iequals(tok, "SPR")) builtSeasons.push_back(SeasonId::Spring);
+					else if (iequals(tok, "SUM")) builtSeasons.push_back(SeasonId::Summer);
+					else if (iequals(tok, "AUT")) builtSeasons.push_back(SeasonId::Autumn);
+				}
+			}
+		}
 	}
 	if (assets) {
 		const auto rec = readWorldLodDeps(out, world);
@@ -500,44 +572,57 @@ std::string worldLodRebuildReason(const fs::path& out, std::string_view world, u
 		}
 	}
 	std::error_code ec;
-	const fs::path manifestFile = pathBelow(out, manifestPath(world));
-	if (!fs::exists(manifestFile, ec))
-		return "missing objects manifest";
-	const Manifest m = loadManifest(manifestFile);
-	for (auto& [k, e] : m.chunks) {
-		if (!e.textures)
-			return "older manifest format";
-		if (!e.empty && !fs::exists(pathBelow(out, objectChunkPath(world, k.level, k.x, k.y)), ec))
-			return "missing chunk " + chunkFileName(world, k.level, k.x, k.y);
-	}
-	if (m.atlas) {
-		const std::string base = treeAtlasPath(world);
-		const uint32_t pages = std::max(1u, m.atlasPages);
-		for (uint32_t pi = 0; pi < pages; ++pi)
-			if (!fs::exists(pathBelow(out, treeAtlasPagePath(base, pi, false)), ec) ||
-				!fs::exists(pathBelow(out, treeAtlasPagePath(base, pi, true)), ec))
-				return "missing tree atlas";
-	}
-	if (!terrainLodPresent(out, world))
-		return "missing terrain LOD files";
+	auto checkSeason = [&](SeasonId s) -> std::string {
+		const std::string tag = s == SeasonId::Default ? std::string{} : std::format(" ({})", seasonSuffix(s));
+		const fs::path manifestFile = pathBelow(out, manifestPath(world, s));
+		if (!fs::exists(manifestFile, ec))
+			return "missing objects manifest" + tag;
+		const Manifest m = loadManifest(manifestFile);
+		for (auto& [k, e] : m.chunks) {
+			if (!e.textures)
+				return "older manifest format" + tag;
+			if (!e.empty && !fs::exists(pathBelow(out, objectChunkPath(world, k.level, k.x, k.y, s)), ec))
+				return "missing chunk " + chunkFileName(world, k.level, k.x, k.y, s);
+		}
+		if (m.atlas) {
+			const SeasonId atlasSeason = m.atlasReused ? SeasonId::Default : s;
+			const std::string base = treeAtlasPath(world, 0, atlasSeason);
+			const uint32_t pages = std::max(1u, m.atlasPages);
+			for (uint32_t pi = 0; pi < pages; ++pi)
+				if (!fs::exists(pathBelow(out, treeAtlasPagePath(base, pi, false)), ec) ||
+					!fs::exists(pathBelow(out, treeAtlasPagePath(base, pi, true)), ec))
+					return "missing tree atlas" + tag;
+		}
+		if (!terrainLodPresent(out, world, s))
+			return "missing terrain LOD files" + tag;
+		if (!standInListCurrent(out, world, s))
+			return "missing stand-ins list" + tag;
+		if (!ringListCurrent(out, world, largeRefs, s))
+			return "missing ring list" + tag;
+		if (!dynamicListCurrent(out, world, s))
+			return "missing dynamic list" + tag;
+		if (s == SeasonId::Default && assets && m.occlusionCells != 0) {
+			if (const auto ls = readLodSettings(*assets, world); ls && !tvdtFileCurrent(out, world, *ls))
+				return "missing occlusion data";
+		}
+		return {};
+	};
+	if (const std::string r = checkSeason(SeasonId::Default); !r.empty())
+		return r;
 	if (check.sharedOutputsReason) {
 		if (!check.sharedOutputsReason->empty())
 			return *check.sharedOutputsReason;
 	} else if (const std::string shared = sharedOutputsMissingReason(out, assets); !shared.empty()) {
 		return shared;
 	}
-	if (!standInListCurrent(out, world))
-		return "missing stand-ins list";
-	if (!ringListCurrent(out, world, largeRefs))
-		return "missing ring list";
-	if (!dynamicListCurrent(out, world))
-		return "missing dynamic list";
-	if (assets && m.occlusionCells != 0) {
-		if (const auto ls = readLodSettings(*assets, world); ls && !tvdtFileCurrent(out, world, *ls))
-			return "missing occlusion data";
-	}
 	if (!ObjectAtlas::present(out, world))
 		return "missing object atlas";
+	for (SeasonId s : builtSeasons)
+		if (const std::string r = checkSeason(s); !r.empty())
+			return r;
+	for (SeasonId s : kAllSeasons)
+		if (!std::ranges::contains(builtSeasons, s) && !terrainLodPresent(out, world, s))
+			return std::format("missing terrain LOD files ({})", seasonSuffix(s));
 	return {};
 }
 
@@ -546,31 +631,65 @@ bool worldLodCurrent(const fs::path& out, std::string_view world, uint64_t key, 
 	return worldLodRebuildReason(out, world, key, largeRefs).empty();
 }
 
-void markWorldLodCurrent(const fs::path& out, std::string_view world, uint64_t key, const WorldLodKeyParts* parts)
+void markWorldLodCurrent(const fs::path& out, std::string_view world, uint64_t key, const WorldLodKeyParts* parts,
+	const std::vector<SeasonId>* activeSeasons)
 {
+	std::string preservedSeasons;
+	if (!activeSeasons && parts && parts->seasons != 0) {
+		std::ifstream oldIn(pathBelow(out, inputsPath(world)));
+		std::string line;
+		while (std::getline(oldIn, line))
+			if (line.starts_with("seasons ")) {
+				preservedSeasons = line;
+				break;
+			}
+	}
 	std::string text = std::format("inputs {:016x}\n", key);
 	if (parts)
-		std::format_to(std::back_inserter(text), "parts {:016x} {:016x} {:016x} {:016x} {:016x} {:016x} {:016x} {:016x}\n",
-			parts->version, parts->plugins, parts->assets, parts->texGen, parts->pbr, parts->bos, parts->terrain, parts->options);
+		std::format_to(std::back_inserter(text), "parts {:016x} {:016x} {:016x} {:016x} {:016x} {:016x} {:016x} {:016x} {:016x}\n",
+			parts->version, parts->plugins, parts->assets, parts->texGen, parts->pbr, parts->bos, parts->terrain, parts->options, parts->seasons);
+	if (activeSeasons && !activeSeasons->empty()) {
+		text += "seasons ";
+		for (size_t i = 0; i < activeSeasons->size(); ++i)
+			text += std::format("{}{}", i ? "," : "", seasonSuffix((*activeSeasons)[i]));
+		text += "\n";
+	} else if (!preservedSeasons.empty()) {
+		text += preservedSeasons + "\n";
+	}
 	replaceFile(pathBelow(out, inputsPath(world)), text);
 }
 
 void writeWorldLodDeps(const fs::path& out, std::string_view world, const std::vector<vfs::AssetDep>& deps, bool mergeExisting,
-	const PbrPatcher* pbr)
+	const PbrPatcher* pbr, const vfs::AssetSource* assets)
 {
 	std::map<std::string, vfs::AssetDep> merged;
 	if (mergeExisting) {
-		if (auto old = readWorldLodDeps(out, world))
-			for (auto& d : old->deps)
+		if (auto old = readWorldLodDeps(out, world)) {
+			for (auto& d : old->deps) {
+				// Drop orphaned entries from earlier builds whose stamp is already stale on disk
+				// (any live changed dependency is re-recorded in `deps` by the current run).
+				if (assets) {
+					const uint64_t now = d.copies ? assets->copiesStamp(d.path) : assets->stamp(d.path);
+					if (now != d.stamp)
+						continue;
+				}
 				merged.emplace(d.path, std::move(d));
+			}
+		}
 	}
 	for (const auto& d : deps) {
 		auto it = merged.find(d.path);
-		if (it == merged.end())
+		if (it == merged.end()) {
 			merged.emplace(d.path, d);
-		else {
+		} else if (d.copies) {
 			it->second.stamp = d.stamp;
-			it->second.copies = it->second.copies || d.copies;
+			it->second.copies = true;
+		} else if (it->second.copies) {
+			// Existing entry tracks copiesStamp ('C'); never overwrite its stamp with stamp() ('S').
+			if (assets)
+				it->second.stamp = assets->copiesStamp(d.path);
+		} else {
+			it->second.stamp = d.stamp;
 		}
 	}
 	std::vector<vfs::AssetDep> sorted;
@@ -586,9 +705,9 @@ void writeWorldLodDeps(const fs::path& out, std::string_view world, const std::v
 	replaceFile(pathBelow(out, depsPath(world)), text);
 }
 
-std::string treeListPath(std::string_view world)
+std::string treeListPath(std::string_view world, SeasonId season)
 {
-	return std::format("meshes\\terrain\\{}\\trees\\{}.lst", vfs::normalizePath(world), world);
+	return std::format("meshes\\terrain\\{}\\trees\\{}{}.lst", vfs::normalizePath(world), world, seasonFileSuffix(season));
 }
 
 WorldLodStats buildWorldLod(const WorldLodInputs& in, const WorldLodConfig& cfg, const std::function<void(const std::string&)>& log)
@@ -608,20 +727,22 @@ WorldLodStats buildWorldLod(const WorldLodInputs& in, const WorldLodConfig& cfg,
 		throw std::runtime_error("buildWorldLod: unknown worldspace");
 	const world::Worldspace* world = &wit->second;
 	const auto merged = mergedChildren(model, in.worldId);
-	for (auto& m : merged) {
-		if (m.droppedOutliers > 0)
-			say(std::format("{}: merged child {} ({}/{} twins, {} cells, {} stray refs outside city skipped)",
-				world->editorId, m.world->editorId, m.twins, m.candidates, m.cells.size(), m.droppedOutliers));
-		else
-			say(std::format("{}: merged child {} ({}/{} twins, {} cells)",
-				world->editorId, m.world->editorId, m.twins, m.candidates, m.cells.size()));
+	if (in.season == SeasonId::Default) {
+		for (auto& m : merged) {
+			if (m.droppedOutliers > 0)
+				say(std::format("{}: merged child {} ({}/{} twins, {} cells, {} stray refs outside city skipped)",
+					world->editorId, m.world->editorId, m.twins, m.candidates, m.cells.size(), m.droppedOutliers));
+			else
+				say(std::format("{}: merged child {} ({}/{} twins, {} cells)",
+					world->editorId, m.world->editorId, m.twins, m.candidates, m.cells.size()));
+		}
 	}
-	// Dynamic / animated / quest-switched refs: written to lodlite\<world>.dynamic and omitted from
+	// Dynamic / animated / quest-switched refs: written to lodlite\<world>[.<SUF>].dynamic and omitted from
 	// static BTO chunks + MidRing so animated or toggled objects never draw a frozen duplicate.
 	DynamicSelection dynamicSel;
 	if (in.dynamicModels) {
 		try {
-			dynamicSel = collectDynamicRefs(model, *world, merged, in.lodModels, *in.dynamicModels, *in.assets);
+			dynamicSel = collectDynamicRefs(model, *world, merged, in.lodModels, *in.dynamicModels, *in.assets, in.winterSnow);
 		} catch (const std::exception& e) {
 			throw std::runtime_error(std::format("dynamic LOD scan ({}): {}", world->editorId, e.what()));
 		}
@@ -675,15 +796,19 @@ WorldLodStats buildWorldLod(const WorldLodInputs& in, const WorldLodConfig& cfg,
 	for (auto& [k, refs] : buckets)
 		std::ranges::sort(refs, {}, [&](const ChunkRef& r) { return std::pair(model.formKeys.of(r.id), r.id); });
 	stats.collectSeconds = secondsSince(t);
-	say(std::format("{}: {} chunks over levels {}, {} tree models ({:.1f} s)", world->editorId, buckets.size(),
-		[&] { std::string s; for (int l : cfg.levels) s += std::format("{}{}", s.empty() ? "" : "/", l); return s; }(), treeScale.size(), stats.collectSeconds));
+	stats.treeScale = treeScale;
+	if (in.season == SeasonId::Default)
+		say(std::format("{}: {} chunks over levels {}, {} tree models ({:.1f} s)", world->editorId, buckets.size(),
+			[&] { std::string s; for (int l : cfg.levels) s += std::format("{}{}", s.empty() ? "" : "/", l); return s; }(), treeScale.size(), stats.collectSeconds));
 
 	// --- tree impostors (GPU, one thread) and the world's atlas
 	t = std::chrono::steady_clock::now();
+	const bool reuseDefaultTreeAtlas = (in.season != SeasonId::Default && in.defaultTreeScale && treeScale == *in.defaultTreeScale);
+	const SeasonId treeAtlasSeason = reuseDefaultTreeAtlas ? SeasonId::Default : in.season;
 	std::optional<TreeAtlas> atlas;
 	uint64_t atlasHash = 0;
 	BillboardStyle style;
-	style.diffuse = treeAtlasPath(world->editorId);
+	style.diffuse = treeAtlasPath(world->editorId, 0, treeAtlasSeason);
 	style.normal = style.diffuse.substr(0, style.diffuse.size() - 4) + "_n.dds";
 	if (in.impostors) {
 		std::vector<const TreeImpostor*> used;
@@ -719,27 +844,40 @@ WorldLodStats buildWorldLod(const WorldLodInputs& in, const WorldLodConfig& cfg,
 
 	// --- chunks: hash inputs, rebuild what changed, in parallel
 	t = std::chrono::steady_clock::now();
-	const fs::path manifestFile = pathBelow(in.out, manifestPath(world->editorId));
+	const fs::path manifestFile = pathBelow(in.out, manifestPath(world->editorId, in.season));
 	const Manifest old = loadManifest(manifestFile);
+	const Manifest defaultManifest = in.season != SeasonId::Default
+		? loadManifest(pathBelow(in.out, manifestPath(world->editorId, SeasonId::Default)))
+		: Manifest{};
 	// Levels this run builds; the chunks of the others stay as they are unless listed in pruneLevels.
 	const auto buildsLevel = [&](int level) { return std::ranges::contains(cfg.levels, level); };
 	const auto prunesLevel = [&](int level) { return std::ranges::contains(cfg.pruneLevels, level); };
 	if (atlas) {
-		const fs::path atlasFile = pathBelow(in.out, style.diffuse);
 		std::error_code ec;
-		bool allPagesPresent = true;
-		for (uint32_t pi = 0; pi < atlas->pageCount(); ++pi)
-			if (!fs::exists(pathBelow(in.out, treeAtlasPagePath(style.diffuse, pi, false)), ec) ||
-				!fs::exists(pathBelow(in.out, treeAtlasPagePath(style.diffuse, pi, true)), ec)) {
-				allPagesPresent = false;
-				break;
+		if (reuseDefaultTreeAtlas) {
+			// Remove any stale seasonal tree atlas files now that Default's atlas is reused.
+			const std::string treePrefix = vfs::normalizePath(world->editorId) + lower(seasonFileSuffix(in.season));
+			for (auto& e : fs::directory_iterator(pathBelow(in.out, "textures\\lodlite\\trees"), ec)) {
+				const std::string name = lower(pathU8(e.path().filename()));
+				if (name.starts_with(treePrefix + ".") || name.starts_with(treePrefix + "_n."))
+					fs::remove(e.path(), ec);
 			}
-		if (old.atlas != atlasHash || old.atlasPages != atlas->pageCount() || !allPagesPresent) {
-			clearInputsMark();
-			atlas->write(atlasFile, in.gpu);
-			stats.atlasWritten = atlas->pageCount() > 0;
+		} else {
+			const fs::path atlasFile = pathBelow(in.out, style.diffuse);
+			bool allPagesPresent = true;
+			for (uint32_t pi = 0; pi < atlas->pageCount(); ++pi)
+				if (!fs::exists(pathBelow(in.out, treeAtlasPagePath(style.diffuse, pi, false)), ec) ||
+					!fs::exists(pathBelow(in.out, treeAtlasPagePath(style.diffuse, pi, true)), ec)) {
+					allPagesPresent = false;
+					break;
+				}
+			if (old.atlas != atlasHash || old.atlasPages != atlas->pageCount() || old.atlasReused || !allPagesPresent) {
+				clearInputsMark();
+				atlas->write(atlasFile, in.gpu);
+				stats.atlasWritten = atlas->pageCount() > 0;
+			}
 		}
-		const fs::path listFile = pathBelow(in.out, treeListPath(world->editorId));
+		const fs::path listFile = pathBelow(in.out, treeListPath(world->editorId, in.season));
 		if (!fs::exists(listFile, ec)) {
 			clearInputsMark();
 			replaceFile(listFile, std::vector<uint8_t>(4, 0));
@@ -755,10 +893,12 @@ WorldLodStats buildWorldLod(const WorldLodInputs& in, const WorldLodConfig& cfg,
 		const std::vector<ChunkRef>* refs;
 		ManifestEntry result;
 		bool rebuild = false;            // inputs changed, file missing or atlas slots gone
+		bool copyFromDefault = false;    // seasonal chunk identical to Default: copy .bto without rebuilding
 		std::set<AtlasKey> atlasKeys;    // what it takes from the object atlas (planned before the build)
 		std::set<std::string> tilingSources;  // non-atlased source textures > 512px to mip-slice
 		std::set<std::string> opaqueTilingSources;  // non-atlased opaque diffuse sources with low/zero alpha
 		bool built = false;
+		bool copied = false;
 		size_t refCount = 0, trees = 0, vertices = 0, triangles = 0, clipped = 0;
 		std::map<std::string, size_t> missing, missingTextures;
 		size_t flatNormalShapes = 0;
@@ -768,9 +908,13 @@ WorldLodStats buildWorldLod(const WorldLodInputs& in, const WorldLodConfig& cfg,
 	for (auto& [k, refs] : buckets)
 		jobs.push_back({k, &refs});
 
-	FullModelMaterials materials(*in.assets, in.texGen, in.pbr);
-	MeshCache meshes(*in.assets, &materials, &cfg.autoLod);
-	const CoverIndex covers(model, meshes);
+	std::optional<WorldSeasonShare> localShare;
+	if (!in.seasonShare)
+		localShare.emplace(model, *in.assets, in.texGen, in.pbr, &cfg.autoLod);
+	WorldSeasonShare& share = in.seasonShare ? *in.seasonShare : *localShare;
+	FullModelMaterials& materials = share.materials;
+	MeshCache& meshes = share.meshes;
+	const CoverIndex& covers = share.covers;
 	std::optional<ParentLodStandIns> parentStandIns;
 	std::optional<ParentTwins> parentTwins;
 	if (!merged.empty()) {
@@ -778,9 +922,9 @@ WorldLodStats buildWorldLod(const WorldLodInputs& in, const WorldLodConfig& cfg,
 		if (in.standIns)
 			parentStandIns.emplace(model, world);
 	}
-	// File stamps, once per path: many refs share a LOD model.
-	std::mutex stampMutex;
-	std::unordered_map<std::string, uint64_t> stamps;
+	// File stamps, once per path: many refs share a LOD model (and across seasons of the same world).
+	std::mutex& stampMutex = share.stampMutex;
+	auto& stamps = share.stamps;
 	const uint64_t autoLodKey = cfg.autoLod.key();
 	auto stampOf = [&](const std::string& path) {
 		{
@@ -793,7 +937,7 @@ WorldLodStats buildWorldLod(const WorldLodInputs& in, const WorldLodConfig& cfg,
 		return stamps.try_emplace(path, s).first->second;
 	};
 	// What dressing a LOD model reads besides the model files (FullModelMaterials::hashInputs), once per model.
-	std::unordered_map<std::string, uint64_t> dressInputs;
+	auto& dressInputs = share.dressInputs;
 	auto dressInputsOf = [&](const std::string& lodModel) {
 		{
 			std::lock_guard lock(stampMutex);
@@ -821,7 +965,7 @@ WorldLodStats buildWorldLod(const WorldLodInputs& in, const WorldLodConfig& cfg,
 	};
 	// Non-zero when any non-atlased opaque shape of (lodModel, fullModel, swaps) uses a low-alpha
 	// diffuse that needs an opaqueTilingLodTexturePath copy (rebuilds only chunks that use one).
-	std::map<std::tuple<std::string, std::string, uint64_t>, uint64_t> opaqueTilingKeys;
+	auto& opaqueTilingKeys = share.opaqueTilingKeys;
 	auto opaqueTilingKeyOf = [&](const std::string& lodModel, const std::string& fullModel, std::span<const TextureSwap> swaps) {
 		Fnv sh;
 		for (const auto& s : swaps)
@@ -855,7 +999,7 @@ WorldLodStats buildWorldLod(const WorldLodInputs& in, const WorldLodConfig& cfg,
 			h.add(keys.of(r->base)).add(r->pos).add(r->rot).add(r->scale).add(r->flags).add(r->startsDisabled).add(r->switchable);
 			if (w == world && r->isFullLod())
 				h.add(uint8_t{1});
-			h.add(base.kind).str(base.model).str(base.lod[levelIdx]).add(static_cast<int>(covers.of(base)));
+			h.add(base.kind).str(base.model).str(base.lod[levelIdx]).add(static_cast<int>(covers.of(base, id, r->base, in.winterSnow)));
 			if (levelIdx == 3)
 				h.str(base.lod[2]);  // level 32 falls back to LOD 16 when no _lod_3/_lod_4 exists
 			for (const auto& m : base.earlierModels)
@@ -908,7 +1052,8 @@ WorldLodStats buildWorldLod(const WorldLodInputs& in, const WorldLodConfig& cfg,
 	auto slotsLive = [&](const ManifestEntry& e) {
 		return e.slots.empty() || (slotIdsValid && std::ranges::all_of(e.slots, [&](uint32_t id) { return objectAtlas.live(id); }));
 	};
-	auto chunkFile = [&](const ChunkKey& k) { return pathBelow(in.out, objectChunkPath(world->editorId, k.level, k.x, k.y)); };
+	auto chunkFile = [&](const ChunkKey& k) { return pathBelow(in.out, objectChunkPath(world->editorId, k.level, k.x, k.y, in.season)); };
+	auto defaultChunkFile = [&](const ChunkKey& k) { return pathBelow(in.out, objectChunkPath(world->editorId, k.level, k.x, k.y, SeasonId::Default)); };
 	auto request = [&](const Job& j, const ObjectAtlas* objects, const std::unordered_set<std::string>* tiling = nullptr,
 		const std::unordered_set<std::string>* opaqueTiling = nullptr, const std::unordered_set<std::string>* generated = nullptr) {
 		ChunkRequest req{&model, world, merged, in.lodModels, in.assets, j.key.level, j.key.x, j.key.y, cfg.rotation, j.refs, in.terrain, &covers};
@@ -920,16 +1065,18 @@ WorldLodStats buildWorldLod(const WorldLodInputs& in, const WorldLodConfig& cfg,
 		req.tilingTextures = tiling;
 		req.opaqueTilingTextures = opaqueTiling;
 		req.generatedTextures = generated;
+		req.winterSnow = in.winterSnow;
 		return req;
 	};
 	stats.threads = threadCount(cfg.threads);
 	// fn on each job of the list; progress every 100 chunks.
+	const std::string progressPrefix = in.season == SeasonId::Default ? std::string("  ") : std::format("  {} ", seasonSuffix(in.season));
 	auto parallel = [&](const std::vector<Job*>& list, const std::function<void(Job&)>& fn, bool progress) {
 		std::atomic<size_t> done{0};
 		parallelFor(list.size(), stats.threads, [&](size_t n) {
 			fn(*list[n]);
 			if (const size_t d = ++done; progress && d % 100 == 0)
-				say(std::format("  {}/{} chunks", d, list.size()));
+				say(std::format("{}{}/{} chunks", progressPrefix, d, list.size()));
 		});
 	};
 	auto toBuild = [&] {
@@ -941,6 +1088,10 @@ WorldLodStats buildWorldLod(const WorldLodInputs& in, const WorldLodConfig& cfg,
 	};
 
 	// 1. What changed: the input hash, the file, the atlas slots the chunk's UVs point into.
+	const bool defaultSlotIdsValid = in.season != SeasonId::Default && defaultManifest.objectAtlas == objectAtlas.generation();
+	auto defaultSlotsLive = [&](const ManifestEntry& e) {
+		return e.slots.empty() || (defaultSlotIdsValid && std::ranges::all_of(e.slots, [&](uint32_t id) { return objectAtlas.live(id); }));
+	};
 	{
 		std::vector<Job*> all;
 		for (auto& j : jobs)
@@ -951,10 +1102,25 @@ WorldLodStats buildWorldLod(const WorldLodInputs& in, const WorldLodConfig& cfg,
 			const auto o = old.chunks.find(j.key);
 			const bool same = o != old.chunks.end() && o->second.hash == j.result.hash && (o->second.empty || fs::exists(chunkFile(j.key), ec)) &&
 				slotsLive(o->second);
-			if (same)
+			if (same) {
 				j.result = o->second;
-			else
-				j.rebuild = true;
+				return;
+			}
+			// Seasonal fast path: if this chunk's hash is identical to Default's built chunk (and
+			// tree billboards either are absent or share Default's tree atlas), copy Default's .bto
+			// directly instead of rebuilding.
+			if (in.season != SeasonId::Default) {
+				const auto dit = defaultManifest.chunks.find(j.key);
+				if (dit != defaultManifest.chunks.end() && dit->second.hash == j.result.hash &&
+					dit->second.textures.has_value() && defaultSlotsLive(dit->second) &&
+					(!dit->second.trees || (reuseDefaultTreeAtlas && defaultManifest.atlas == atlasHash)) &&
+					(dit->second.empty || fs::exists(defaultChunkFile(j.key), ec))) {
+					j.result = dit->second;
+					j.copyFromDefault = true;
+					return;
+				}
+			}
+			j.rebuild = true;
 		}, false);
 	}
 	// 2. What the chunks to build take from the atlas, and the generated textures they point at
@@ -966,7 +1132,7 @@ WorldLodStats buildWorldLod(const WorldLodInputs& in, const WorldLodConfig& cfg,
 	{
 		std::vector<Job*> plan = toBuild();
 		for (auto& j : jobs)
-			if (!j.rebuild && !j.result.textures)
+			if (!j.rebuild && !j.copyFromDefault && !j.result.textures)
 				plan.push_back(&j);
 		parallel(plan, [&](Job& j) {
 			ChunkPlan p = planChunk(request(j, nullptr), meshes, cfg.atlas.enabled);
@@ -999,7 +1165,7 @@ WorldLodStats buildWorldLod(const WorldLodInputs& in, const WorldLodConfig& cfg,
 	writeFlatNormalTexture(in.out);
 	stats.textureSeconds = secondsSince(tPhase);
 
-	// 4. A slot for every texture set in use: the kept chunks' and the ones planned.
+	// 4. A slot for every texture set in use: the kept chunks', sibling seasons', and the ones planned.
 	tPhase = std::chrono::steady_clock::now();
 	{
 		std::set<AtlasKey> used;
@@ -1008,7 +1174,8 @@ WorldLodStats buildWorldLod(const WorldLodInputs& in, const WorldLodConfig& cfg,
 				used.insert(j.atlasKeys.begin(), j.atlasKeys.end());
 			else
 				for (uint32_t id : j.result.slots)
-					used.insert(*objectAtlas.keyOf(id));
+					if (const AtlasKey* key = objectAtlas.keyOf(id))
+						used.insert(*key);
 		// Chunks of the levels this run skips keep their slots: their files point into them. (A slot
 		// whose source changed size still moves; the manifest step below marks such a chunk stale.)
 		if (slotIdsValid)
@@ -1017,14 +1184,58 @@ WorldLodStats buildWorldLod(const WorldLodInputs& in, const WorldLodConfig& cfg,
 					for (uint32_t id : e.slots)
 						if (const AtlasKey* key = objectAtlas.keyOf(id))
 							used.insert(*key);
+		// Preserve ObjectAtlas slots still referenced by sibling seasons of this world (Default +
+		// active seasonal passes) so building one season never frees another season's slots.
+		auto preserveSeason = [&](SeasonId sib) {
+			if (sib == in.season)
+				return;
+			const Manifest sm = (sib == SeasonId::Default && in.season != SeasonId::Default)
+				? defaultManifest
+				: loadManifest(pathBelow(in.out, manifestPath(world->editorId, sib)));
+			if (sm.objectAtlas != objectAtlas.generation())
+				return;
+			for (const auto& [k, e] : sm.chunks)
+				for (uint32_t id : e.slots)
+					if (const AtlasKey* key = objectAtlas.keyOf(id))
+						used.insert(*key);
+		};
+		preserveSeason(SeasonId::Default);
+		for (SeasonId sib : in.activeSeasons)
+			preserveSeason(sib);
 		const std::set<uint32_t> gone = objectAtlas.update(used);
 		for (auto& j : jobs)  // a source that changed size moved its slot
-			if (!j.rebuild && std::ranges::any_of(j.result.slots, [&](uint32_t id) { return gone.contains(id); }))
+			if (!j.rebuild && std::ranges::any_of(j.result.slots, [&](uint32_t id) { return gone.contains(id); })) {
 				j.rebuild = true;
+				j.copyFromDefault = false;
+			}
 	}
 	stats.atlasSeconds = secondsSince(tPhase);
 
-	// 5. Build what changed.
+	// 5. Build what changed (and fast-copy seasonal chunks identical to Default).
+	{
+		std::vector<Job*> copyJobs;
+		for (auto& j : jobs)
+			if (j.copyFromDefault)
+				copyJobs.push_back(&j);
+		if (!copyJobs.empty()) {
+			clearInputsMark();
+			parallel(copyJobs, [&](Job& j) {
+				std::error_code ec;
+				if (j.result.empty) {
+					fs::remove(chunkFile(j.key), ec);
+				} else {
+					replaceFile(chunkFile(j.key), readFile(defaultChunkFile(j.key)));
+				}
+				if (j.key.level == 4) {
+					if (parentStandIns)
+						j.standInCells = copyStandInModelsFromDefault(in.out, world->editorId, j.key.x, j.key.y, in.season);
+					else
+						removeStandInModels(in.out, world->editorId, j.key.x, j.key.y, in.season);
+				}
+				j.copied = true;
+			}, false);
+		}
+	}
 	auto runJob = [&](Job& j) {
 		const fs::path file = chunkFile(j.key);
 		std::error_code ec;
@@ -1049,9 +1260,9 @@ WorldLodStats buildWorldLod(const WorldLodInputs& in, const WorldLodConfig& cfg,
 			j.result.trees = j.trees + standInTrees > 0;
 		}
 		if (standIns)
-			j.standInCells = writeStandInModels(in.out, world->editorId, j.key.x, j.key.y, childShapes);
+			j.standInCells = writeStandInModels(in.out, world->editorId, j.key.x, j.key.y, childShapes, in.season);
 		else if (j.key.level == 4)
-			removeStandInModels(in.out, world->editorId, j.key.x, j.key.y);
+			removeStandInModels(in.out, world->editorId, j.key.x, j.key.y, in.season);
 		j.built = true;
 		j.refCount = st.refs;
 		j.clipped = st.clippedTriangles;
@@ -1085,6 +1296,7 @@ WorldLodStats buildWorldLod(const WorldLodInputs& in, const WorldLodConfig& cfg,
 	Manifest now;
 	now.atlas = atlas ? atlasHash : old.atlas;  // no billboards this run: the atlas file is left as it was
 	now.atlasPages = atlas ? atlas->pageCount() : old.atlasPages;
+	now.atlasReused = atlas && reuseDefaultTreeAtlas;
 	now.objectAtlas = objectAtlas.generation();
 	for (auto& j : jobs) {
 		now.chunks[j.key] = j.result;
@@ -1092,6 +1304,11 @@ WorldLodStats buildWorldLod(const WorldLodInputs& in, const WorldLodConfig& cfg,
 		++ls.chunks;
 		if (j.result.empty)
 			++ls.empty;
+		if (j.copied) {
+			++ls.copied;
+			stats.standInCells += j.standInCells;
+			continue;
+		}
 		if (!j.built) {
 			++ls.unchanged;
 			continue;
@@ -1119,7 +1336,7 @@ WorldLodStats buildWorldLod(const WorldLodInputs& in, const WorldLodConfig& cfg,
 				++stats.levels[k.level].removed;
 			}
 			if (k.level == 4)
-				removeStandInModels(in.out, world->editorId, k.x, k.y);
+				removeStandInModels(in.out, world->editorId, k.x, k.y, in.season);
 		}
 	// Levels not built (and not pruned) in this run keep their manifest lines. A line whose atlas slots did not live
 	// through this run (atlas reset, slot moved, freed by an older run), or whose billboards point into
@@ -1137,39 +1354,46 @@ WorldLodStats buildWorldLod(const WorldLodInputs& in, const WorldLodConfig& cfg,
 		}
 	if (stale)
 		say(std::format("{}: {} chunks of the levels this run skips are stale (their atlas slots or tree atlas changed); build those levels", world->editorId, stale));
-	if (const auto skirts = meshes.groundBlendModels(); !skirts.empty()) {
-		size_t shapes = 0;
-		std::string names;
-		for (auto& [m, n] : skirts) {
-			shapes += n;
-			names += std::format("{}{}", names.empty() ? "" : ", ", m.substr(m.find_last_of('\\') + 1));
+	if (in.season == SeasonId::Default) {
+		if (const auto skirts = meshes.groundBlendModels(); !skirts.empty()) {
+			size_t shapes = 0;
+			std::string names;
+			for (auto& [m, n] : skirts) {
+				shapes += n;
+				names += std::format("{}{}", names.empty() ? "" : ", ", m.substr(m.find_last_of('\\') + 1));
+			}
+			say(std::format("{}: ground-blend skirts left out of LOD: {} shapes in {} models: {}", world->editorId, shapes, skirts.size(), names));
 		}
-		say(std::format("{}: ground-blend skirts left out of LOD: {} shapes in {} models: {}", world->editorId, shapes, skirts.size(), names));
 	}
 	// The cells the SKSE plugin gives a stand-in (the models are written with their chunks).
-	const StandInList standIns = writeStandInList(in.out, world->editorId);
+	const StandInList standIns = writeStandInList(in.out, world->editorId, in.season);
 	stats.standInListCells = standIns.cells;
 	stats.standInListWritten = standIns.written;
-	stats.standInPluginRemoved = removeStandInPlugin(in.out);
+	if (in.season == SeasonId::Default)
+		stats.standInPluginRemoved = removeStandInPlugin(in.out);
 	// The refs the SKSE plugin draws in the large-ref grid, in place of their -LargeRef LOD.
 	if (cfg.largeRefs == LargeRefMode::Ring)
-		stats.ring = writeRingList(in.out, model, *world, ring, cfg.rotation);
+		stats.ring = writeRingList(in.out, model, *world, ring, cfg.rotation, in.season, in.winterSnow);
 	else
-		stats.ringListRemoved = removeRingList(in.out, world->editorId);
+		stats.ringListRemoved = removeRingList(in.out, world->editorId, in.season);
 	// Dynamic / animated / quest-switched / night-glow refs drawn by the SKSE plugin.
 	if (in.dynamicModels)
-		stats.dynamic = writeDynamicList(in.out, model, world->editorId, dynamicSel, cfg.rotation);
+		stats.dynamic = writeDynamicList(in.out, model, world->editorId, dynamicSel, cfg.rotation, in.season);
 	else
-		removeDynamicList(in.out, world->editorId);
-	// Conservative TVDT occlusion data read by the SKSE plugin's CheckVisibility hook.
-	if (in.terrain && TvdtLayout::of(in.settings)) {
-		stats.occlusion = writeWorldTvdt(in.out, model, in.worldId, *in.terrain, in.settings, in.lodModels, *in.assets, meshes, in.impostors, cfg.rotation, stats.threads);
-		if (stats.occlusion.written)
-			clearInputsMark();
+		removeDynamicList(in.out, world->editorId, in.season);
+	// Conservative TVDT occlusion data read by the SKSE plugin's CheckVisibility hook (season-invariant).
+	if (in.buildOcclusion && in.season == SeasonId::Default) {
+		if (in.terrain && TvdtLayout::of(in.settings)) {
+			stats.occlusion = writeWorldTvdt(in.out, model, in.worldId, *in.terrain, in.settings, in.lodModels, *in.assets, meshes, in.impostors, cfg.rotation, stats.threads);
+			if (stats.occlusion.written)
+				clearInputsMark();
+		} else {
+			removeTvdtFile(in.out, world->editorId);
+		}
+		now.occlusionCells = static_cast<int64_t>(stats.occlusion.cells);
 	} else {
-		removeTvdtFile(in.out, world->editorId);
+		now.occlusionCells = 0;
 	}
-	now.occlusionCells = static_cast<int64_t>(stats.occlusion.cells);
 	saveManifest(manifestFile, now);
 	stats.chunkSeconds = secondsSince(t) - stats.textureSeconds - stats.atlasSeconds;
 	stats.totalSeconds = secondsSince(tStart);

@@ -307,7 +307,10 @@ std::array<float, 3> chunkCorner(int x, int y) { return {x * kCell, y * kCell, 0
 
 uint32_t chunkSegmentCount(int level) { return level == 4 ? 16 : 1; }
 
-std::string chunkFileName(std::string_view world, int level, int x, int y) { return std::format("{}.{}.{}.{}.bto", world, level, x, y); }
+std::string chunkFileName(std::string_view world, int level, int x, int y, SeasonId season)
+{
+	return std::format("{}.{}.{}.{}{}.bto", world, level, x, y, seasonFileSuffix(season));
+}
 
 std::optional<ChunkName> parseChunkFileName(std::string_view name)
 {
@@ -1176,7 +1179,9 @@ std::vector<nif::LodShape> buildObjectChunk(const ChunkRequest& req, MeshCache& 
 					}
 			}
 			const bool pass = alphaTested(m.material);
-			const Cover cover = pass || !req.covers ? Cover::None : req.covers->of(*st.outcomes[outcomeIdx].base);  // no passthru snow shape
+			const auto& outcome = st.outcomes[outcomeIdx];
+			const Cover cover = pass || !req.covers ? Cover::None
+				: req.covers->of(*outcome.base, outcome.id, outcome.ref ? outcome.ref->base : 0, req.winterSnow);  // no passthru snow shape
 			// A part inside one texture repeat draws from the atlas page that holds its texture.
 			const AtlasSlot* placed = nullptr;
 			std::array<float, 2> shift{};

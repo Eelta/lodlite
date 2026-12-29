@@ -873,7 +873,7 @@ namespace {
 	}
 }
 
-LodForms buildLodForms(const world::WorldModel& model, const BosStats* bos)
+LodForms buildLodForms(const world::WorldModel& model, const BosStats* bos, const SeasonsData* seasons)
 {
 	LodForms f;
 	std::unordered_map<std::string, uint32_t> groupIdxByName;
@@ -953,6 +953,38 @@ LodForms buildLodForms(const world::WorldModel& model, const BosStats* bos)
 		f.bosEdids = bos->extraBaseEdids;
 		f.bosRegions = bos->extraRegionKeys;
 		f.bosRegionEdids = bos->extraRegionEdids;
+	}
+	if (seasons && seasons->enabled) {
+		for (uint64_t bk : seasons->extraBaseKeys)
+			if (bk)
+				basesMap.emplace(bk, kGlobalFormGroup);
+		for (uint64_t lk : seasons->extraLtexKeys)
+			if (lk)
+				ltexsMap.emplace(lk, kGlobalFormGroup);
+		// Also track every resolved seasonal swap target base's MATO & TXST dependencies.
+		auto addBaseDeps = [&](uint32_t bid) {
+			assignGroup(basesMap, model.formKeys.of(bid), kGlobalFormGroup);
+			if (const auto it = model.bases.find(bid); it != model.bases.end()) {
+				if (it->second.material)
+					assignGroup(matosMap, model.formKeys.of(it->second.material), kGlobalFormGroup);
+				for (const auto& alt : it->second.alternates)
+					if (alt.textureSet)
+						assignGroup(txstsMap, model.formKeys.of(alt.textureSet), kGlobalFormGroup);
+			}
+		};
+		for (SeasonId sid : kAllSeasons) {
+			const auto& sc = seasons->get(sid);
+			for (const auto* m : {&sc.statSwaps, &sc.treeSwaps, &sc.actiSwaps, &sc.furnSwaps, &sc.msttSwaps, &sc.florSwaps})
+				for (const auto& [origId, swapId] : *m) {
+					addBaseDeps(origId);
+					addBaseDeps(swapId);
+				}
+		}
+		if (!seasons->extraBaseEdids.empty()) {
+			f.bosEdids.insert(f.bosEdids.end(), seasons->extraBaseEdids.begin(), seasons->extraBaseEdids.end());
+			std::ranges::sort(f.bosEdids);
+			f.bosEdids.erase(std::ranges::unique(f.bosEdids).begin(), f.bosEdids.end());
+		}
 	}
 
 	f.worlds = sortedPairs(worldsMap);

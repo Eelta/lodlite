@@ -40,13 +40,14 @@ const std::unordered_set<uint32_t>& largeRefSet(LargeRefMode mode, const world::
 	return mode == LargeRefMode::Ring ? ring : world.largeRefs;
 }
 
-std::string ringListPath(std::string_view world)
+std::string ringListPath(std::string_view world, SeasonId season)
 {
-	return std::format("lodlite\\{}.ring", world);
+	return std::format("lodlite\\{}{}.ring", world, seasonFileSuffix(season));
 }
 
 RingList writeRingList(const fs::path& out, const world::WorldModel& model, const world::Worldspace& world,
-	const std::unordered_set<uint32_t>& refs, const RotationConvention& rotation)
+	const std::unordered_set<uint32_t>& refs, const RotationConvention& rotation,
+	SeasonId season, const WinterSnowContext* winterSnow)
 {
 	RingList res;
 	struct Line {
@@ -54,6 +55,7 @@ RingList writeRingList(const fs::path& out, const world::WorldModel& model, cons
 		uint64_t key;
 		std::string text;
 	};
+	const bool writeV2 = (winterSnow != nullptr);
 	std::vector<Line> lines;
 	for (const uint32_t id : refs) {
 		const auto& r = world.refs.at(id);
@@ -65,18 +67,32 @@ RingList writeRingList(const fs::path& out, const world::WorldModel& model, cons
 		}
 		const auto c = r.cell();
 		const Mat3 m = rotationMatrix(r.rot, rotation);
-		lines.push_back({c, model.formKeys.of(id),
-			std::format("{}\t{:06X}\t{}\t{:06X}\t{}\t{}\t{} {} {} {} {} {} {} {} {} {} {} {} {}\n", ref->plugin, ref->local, base->plugin, base->local, c[0], c[1],
-				r.pos[0], r.pos[1], r.pos[2], m[0][0], m[0][1], m[0][2], m[1][0], m[1][1], m[1][2], m[2][0], m[2][1], m[2][2], r.scale)});
+		uint32_t flags = 0;
+		if (winterSnow) {
+			if (const auto bit = model.bases.find(r.base); bit != model.bases.end() &&
+				winterSnow->wantsCloneSnow(id, r.base, bit->second))
+				flags |= RingFlag::WinterSnow;
+		}
+		if (writeV2) {
+			lines.push_back({c, model.formKeys.of(id),
+				std::format("{}\t{:06X}\t{}\t{:06X}\t{}\t{}\t{} {} {} {} {} {} {} {} {} {} {} {} {} {}\n",
+					ref->plugin, ref->local, base->plugin, base->local, c[0], c[1],
+					r.pos[0], r.pos[1], r.pos[2], m[0][0], m[0][1], m[0][2], m[1][0], m[1][1], m[1][2], m[2][0], m[2][1], m[2][2], r.scale, flags)});
+		} else {
+			lines.push_back({c, model.formKeys.of(id),
+				std::format("{}\t{:06X}\t{}\t{:06X}\t{}\t{}\t{} {} {} {} {} {} {} {} {} {} {} {} {}\n",
+					ref->plugin, ref->local, base->plugin, base->local, c[0], c[1],
+					r.pos[0], r.pos[1], r.pos[2], m[0][0], m[0][1], m[0][2], m[1][0], m[1][1], m[1][2], m[2][0], m[2][1], m[2][2], r.scale)});
+		}
 	}
 	std::ranges::sort(lines, {}, [](const Line& l) { return std::tie(l.cell, l.key, l.text); });
-	std::string text = std::format("{}\n", kRingListHeader);
+	std::string text = std::format("{}\n", writeV2 ? kRingListHeaderV2 : kRingListHeader);
 	for (size_t i = 0; i < lines.size(); ++i) {
 		text += lines[i].text;
 		res.cells += i == 0 || lines[i].cell != lines[i - 1].cell;
 	}
 	res.refs = lines.size();
-	const fs::path file = out / ringListPath(world.editorId);
+	const fs::path file = out / ringListPath(world.editorId, season);
 	if (readText(file) == text)
 		return res;
 	replaceFile(file, text);
@@ -84,16 +100,16 @@ RingList writeRingList(const fs::path& out, const world::WorldModel& model, cons
 	return res;
 }
 
-bool removeRingList(const fs::path& out, std::string_view world)
+bool removeRingList(const fs::path& out, std::string_view world, SeasonId season)
 {
 	std::error_code ec;
-	return fs::remove(out / ringListPath(world), ec);
+	return fs::remove(out / ringListPath(world, season), ec);
 }
 
-bool ringListCurrent(const fs::path& out, std::string_view world, LargeRefMode mode)
+bool ringListCurrent(const fs::path& out, std::string_view world, LargeRefMode mode, SeasonId season)
 {
 	std::error_code ec;
-	return fs::exists(out / ringListPath(world), ec) == (mode == LargeRefMode::Ring);
+	return fs::exists(out / ringListPath(world, season), ec) == (mode == LargeRefMode::Ring);
 }
 
 }

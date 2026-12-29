@@ -4,12 +4,14 @@
 #include "engine/LargeRefLod.h"
 #include "lod/CloneLoader.h"
 #include "lod/Occlusion.h"
+#include "lod/Seasons.h"
 #include "util/GamePath.h"
 #include "util/Profile.h"
 
 #include <algorithm>
 #include <chrono>
 #include <fstream>
+#include <map>
 #include <mutex>
 #include <sstream>
 #include <string>
@@ -22,8 +24,10 @@ namespace lodlite::lod
 {
 	namespace
 	{
-		// First line of the list lodlite_cli writes (src/lod/MidRing.h, kRingListHeader).
+		// First line of the list lodlite_cli writes (src/lod/MidRing.h, kRingListHeader / V2).
 		constexpr std::string_view kListHeader = "lodlite ring 1";
+		constexpr std::string_view kListHeaderV2 = "lodlite ring 2";
+		constexpr std::uint32_t kRingFlagWinterSnow = 1u << 0;
 		constexpr auto kStatsEvery = std::chrono::seconds(1);
 		constexpr auto kCullEvery = std::chrono::milliseconds(100);
 
@@ -38,6 +42,7 @@ namespace lodlite::lod
 		{
 			RE::FormID ref = 0;
 			RE::FormID base = 0;
+			std::uint32_t flags = 0;
 			RE::NiTransform at;
 		};
 
@@ -47,20 +52,26 @@ namespace lodlite::lod
 			std::unordered_map<std::uint64_t, std::vector<Entry>> cells;
 		};
 
-		WorldList readList(std::string_view world)
+		WorldList readList(std::string_view world, Season season)
 		{
 			WorldList list;
 			list.read = true;
-			const std::string path = std::format("Data\\lodlite\\{}.ring", world);
+			std::string path = std::format("Data\\lodlite\\{}{}.ring", world, SeasonFileSuffix(season));
 			std::ifstream in(lodlite::util::GamePath(path));
+			if (!in && season != Season::kDefault) {
+				path = std::format("Data\\lodlite\\{}.ring", world);
+				in.open(lodlite::util::GamePath(path));
+			}
 			std::string line;
 			if (!in || !std::getline(in, line)) {
-				logger::info("ring: no list for {} (engine large refs there)", world);
+				if (season == Season::kDefault)
+					logger::info("ring: no list for {} (engine large refs there)", world);
 				return list;
 			}
 			if (line.ends_with('\r'))
 				line.pop_back();
-			if (line != kListHeader) {
+			const bool hasFlags = (line == kListHeaderV2);
+			if (line != kListHeader && !hasFlags) {
 				logger::warn("ring: {} starts with \"{}\", expected \"{}\" (built by another lodlite version): engine large refs in {}", path, line, kListHeader, world);
 				return list;
 			}
@@ -81,6 +92,11 @@ namespace lodlite::lod
 				if (!(s >> scale))
 					continue;
 				e.at.scale = scale;
+				if (hasFlags) {
+					std::uint32_t flags = 0;
+					if (s >> flags)
+						e.flags = flags;
+				}
 				const auto refId = ParseHex(refLocal), baseId = ParseHex(baseLocal);
 				if (!refId || !baseId)
 					continue;
@@ -93,7 +109,8 @@ namespace lodlite::lod
 				list.cells[cellKey(x, y)].push_back(e);
 				++refs;
 			}
-			logger::info("ring: {} refs in {} cells listed for {}{}", refs, list.cells.size(), world,
+			logger::info("ring: {} refs in {} cells listed for {}{}{}", refs, list.cells.size(), world,
+				season == Season::kDefault ? std::string{} : std::format(" ({})", SeasonSuffix(season)),
 				unresolved ? std::format(" ({} entries whose plugin or base object is not loaded left out)", unresolved) : "");
 			return list;
 		}
@@ -119,7 +136,8 @@ namespace lodlite::lod
 				}
 				if (CloneLoaderFailed())
 					return false;  // nothing would load: engine large refs
-				const auto& list = ListOf(a_world);
+				const Season season = CurrentSeason();
+				const auto& list = ListOf(a_world, season);
 				if (list.cells.empty())
 					return false;  // no ring for this world: engine large refs
 				// Cells of another world that never left (no clear-all ran): queue their copies for FramePoint detach.
@@ -134,36 +152,10 @@ namespace lodlite::lod
 				cell.world = a_world;
 				cell.x = a_x;
 				cell.y = a_y;
+				cell.season = season;
 				cell.generation = ++generation_;
 				cell.started = Clock::now();
-				const auto it = list.cells.find(key);
-				if (it == list.cells.end())
-					return true;  // nothing listed: nothing to hide either
-				cell.entries = &it->second;
-				cell.nodes.resize(it->second.size());
-				cell.pending = it->second.size();
-				const std::uint32_t gen = cell.generation;
-				for (std::size_t i = 0; i < it->second.size(); ++i) {
-					auto* base = RE::TESForm::LookupByID<RE::TESBoundObject>(it->second[i].base);
-					auto* model = base ? skyrim_cast<RE::TESModel*>(base) : nullptr;
-					const char* path = model ? model->GetModel() : nullptr;
-					if (!path || !*path) {
-						++cell.failed;
-						--cell.pending;
-						if (noModel_.insert(it->second[i].base).second)
-							logger::warn("ring: {},{}: base {:08X} has no model (logged once per base)", a_x, a_y, it->second[i].base);
-						continue;
-					}
-					CloneRequest req;
-					req.model = path;
-					req.base = base;
-					req.applyTextureSwaps = true;
-					req.applyDirectionalMaterial = true;
-					req.isLive = [this, key, gen] { return Live(key, gen); };
-					QueueCloneLoad(std::move(req), [this, key, gen, i, modelPath = std::string(path)](CloneResult res) {
-						OnCloneReady(key, gen, i, modelPath, std::move(res));
-					});
-				}
+				QueueCellEntries(key, cell, list);
 				return true;
 			}
 
@@ -191,6 +183,7 @@ namespace lodlite::lod
 			{
 				RE::TESWorldSpace* world = nullptr;
 				std::int32_t x = 0, y = 0;
+				Season season = Season::kDefault;
 				std::uint32_t generation = 0;
 				const std::vector<Entry>* entries = nullptr;
 				std::vector<RE::NiPointer<RE::NiNode>> nodes;
@@ -206,6 +199,39 @@ namespace lodlite::lod
 				for (auto& n : a_cell.nodes)
 					if (n)
 						QueueDetach(std::move(n));
+			}
+
+			void QueueCellEntries(std::uint64_t a_key, Cell& a_cell, const WorldList& a_list)
+			{
+				const auto it = a_list.cells.find(a_key);
+				if (it == a_list.cells.end())
+					return;
+				a_cell.entries = &it->second;
+				a_cell.nodes.assign(it->second.size(), {});
+				a_cell.pending = it->second.size();
+				const std::uint32_t gen = a_cell.generation;
+				for (std::size_t i = 0; i < it->second.size(); ++i) {
+					auto* base = RE::TESForm::LookupByID<RE::TESBoundObject>(it->second[i].base);
+					auto* model = base ? skyrim_cast<RE::TESModel*>(base) : nullptr;
+					const char* path = model ? model->GetModel() : nullptr;
+					if (!path || !*path) {
+						++a_cell.failed;
+						--a_cell.pending;
+						if (noModel_.insert(it->second[i].base).second)
+							logger::warn("ring: {},{}: base {:08X} has no model (logged once per base)", a_cell.x, a_cell.y, it->second[i].base);
+						continue;
+					}
+					CloneRequest req;
+					req.model = path;
+					req.base = base;
+					req.applyTextureSwaps = true;
+					req.applyDirectionalMaterial = true;
+					req.applyWinterSnow = (it->second[i].flags & kRingFlagWinterSnow) != 0;
+					req.isLive = [this, a_key, gen] { return Live(a_key, gen); };
+					QueueCloneLoad(std::move(req), [this, a_key, gen, i, modelPath = std::string(path)](CloneResult res) {
+						OnCloneReady(a_key, gen, i, modelPath, std::move(res));
+					});
+				}
 			}
 
 			// Logs each thread a callback runs on, once.
@@ -238,12 +264,12 @@ namespace lodlite::lod
 				return it != cells_.end() && it->second.generation == a_gen;
 			}
 
-			const WorldList& ListOf(RE::TESWorldSpace* a_world)
+			const WorldList& ListOf(RE::TESWorldSpace* a_world, Season a_season)
 			{
-				auto& list = lists_[a_world];
+				auto& list = lists_[{ a_world, a_season }];
 				if (!list.read) {
 					const char* id = a_world->GetFormEditorID();
-					list = readList(id && *id ? id : std::format("{:08X}", a_world->GetFormID()));
+					list = readList(id && *id ? id : std::format("{:08X}", a_world->GetFormID()), a_season);
 				}
 				return list;
 			}
@@ -382,10 +408,25 @@ namespace lodlite::lod
 					std::size_t failed;
 					double ms;
 				};
+				const Season liveSeason = CurrentSeason();
 				std::vector<Hide> hides;
 				{
 					std::lock_guard state(stateMutex_);
+					std::size_t seasonReloaded = 0;
 					for (auto& [key, cell] : cells_) {
+						if (cell.season != liveSeason && cell.world) {
+							DeferDetach(cell);
+							cell.season = liveSeason;
+							cell.generation = ++generation_;
+							cell.entries = nullptr;
+							cell.nodes.clear();
+							cell.pending = 0;
+							cell.failed = 0;
+							cell.started = now;
+							QueueCellEntries(key, cell, ListOf(cell.world, liveSeason));
+							++seasonReloaded;
+							continue;
+						}
 						if (doCull && cell.entries) {
 							const bool tvdtVis = !hasEye || IsCellVisible(cell.world, eyeX, eyeY, cell.x, cell.y, true);
 							for (std::size_t i = 0; i < cell.nodes.size(); ++i)
@@ -399,6 +440,8 @@ namespace lodlite::lod
 							hides.push_back({ cell.world, key, cell.generation, cell.x, cell.y, cell.entries != nullptr, !cell.logged, cell.nodes.size(), cell.failed,
 								std::chrono::duration<double, std::milli>(now - cell.started).count() });
 					}
+					if (seasonReloaded)
+						logger::info("ring: season changed to {}, reloading {} active cells", SeasonName(liveSeason), seasonReloaded);
 				}
 				// Never wait on the engine's large-ref spinlock while stateMutex_ is held.
 				for (auto& h : hides) {
@@ -421,7 +464,7 @@ namespace lodlite::lod
 			}
 
 			std::mutex stateMutex_;
-			std::unordered_map<RE::TESWorldSpace*, WorldList> lists_;
+			std::map<std::pair<RE::TESWorldSpace*, Season>, WorldList> lists_;
 			std::unordered_map<std::uint64_t, Cell> cells_;  // cells of the grid this ring took
 			std::uint32_t generation_ = 0;
 			RE::NiPointer<RE::NiNode> root_, modelsRoot_;  // main thread only

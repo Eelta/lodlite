@@ -2,16 +2,19 @@
 
 #include "engine/Frame.h"
 #include "lod/CloneLoader.h"
+#include "lod/Seasons.h"
 #include "util/GamePath.h"
 #include "util/Profile.h"
 
 #include <cctype>
 #include <chrono>
 #include <fstream>
+#include <map>
 #include <sstream>
 #include <string>
 #include <unordered_map>
 #include <unordered_set>
+#include <vector>
 
 namespace lodlite::lod
 {
@@ -34,55 +37,73 @@ namespace lodlite::lod
 			return (std::uint64_t{ static_cast<std::uint32_t>(x) } << 32) | static_cast<std::uint32_t>(y);
 		}
 
-		// Cells with a stand-in per world (editor ID, lower case), read when the world's first
-		// cell loads. Main thread only (cell tasks).
+		// Cells with a stand-in per (world, season), read when the world's first cell loads.
+		// Main thread only (cell tasks).
 		class CellLists
 		{
 		public:
-			bool has(std::string_view world, std::int32_t x, std::int32_t y)
+			struct Entry
 			{
-				const std::string key = lower(world);
+				std::unordered_set<std::uint64_t> cells;
+				Season fileSeason = Season::kDefault;  // kDefault if fell back to default list
+			};
+
+			bool has(std::string_view world, Season season, std::int32_t x, std::int32_t y, Season& outFileSeason)
+			{
+				const std::pair<std::string, Season> key{ lower(world), season };
 				auto it = worlds_.find(key);
 				if (it == worlds_.end())
-					it = worlds_.emplace(key, read(world)).first;
-				return it->second.contains(cellKey(x, y));
+					it = worlds_.emplace(key, read(world, season)).first;
+				outFileSeason = it->second.fileSeason;
+				return it->second.cells.contains(cellKey(x, y));
 			}
 
 		private:
-			static std::unordered_set<std::uint64_t> read(std::string_view world)
+			static Entry read(std::string_view world, Season season)
 			{
-				std::unordered_set<std::uint64_t> cells;
-				const std::string path = std::format("Data\\lodlite\\{}.standins", world);
+				Entry res;
+				res.fileSeason = season;
+				std::string path = std::format("Data\\lodlite\\{}{}.standins", world, SeasonFileSuffix(season));
 				std::ifstream in(lodlite::util::GamePath(path));
+				if (!in && season != Season::kDefault) {
+					res.fileSeason = Season::kDefault;
+					path = std::format("Data\\lodlite\\{}.standins", world);
+					in.open(lodlite::util::GamePath(path));
+				}
 				std::string header;
 				if (!in || !std::getline(in, header)) {
-					logger::info("stand-ins: no list for {}", world);
-					return cells;
+					if (season == Season::kDefault)
+						logger::info("stand-ins: no list for {}", world);
+					return res;
 				}
 				if (header.ends_with('\r'))
 					header.pop_back();
 				if (header != kListHeader) {
 					logger::warn("stand-ins: {} starts with \"{}\", expected \"{}\" (built by another lodlite version): none for {}", path, header, kListHeader, world);
-					return cells;
+					return res;
 				}
 				std::size_t bad = 0;
 				for (std::string line; std::getline(in, line);) {
 					std::istringstream s(line);
 					std::int32_t x, y;
 					if (s >> x >> y)
-						cells.insert(cellKey(x, y));
+						res.cells.insert(cellKey(x, y));
 					else if (line.find_first_not_of(" \t\r") != std::string::npos)
 						++bad;
 				}
-				logger::info("stand-ins: {} cells listed for {}{}", cells.size(), world, bad ? std::format(" ({} unreadable lines skipped)", bad) : "");
-				return cells;
+				logger::info("stand-ins: {} cells listed for {}{}{}", res.cells.size(), world,
+					res.fileSeason == Season::kDefault ? std::string{} : std::format(" ({})", SeasonSuffix(res.fileSeason)),
+					bad ? std::format(" ({} unreadable lines skipped)", bad) : "");
+				return res;
 			}
 
-			std::unordered_map<std::string, std::unordered_set<std::uint64_t>> worlds_;
+			std::map<std::pair<std::string, Season>, Entry> worlds_;
 		};
 
 		CellLists lists;
 		std::unordered_set<RE::FormID> inflight;  // main thread only
+		std::unordered_map<RE::FormID, Season> attachedCells;  // main thread only: cellId -> attached season
+		Season lastTickSeason = Season::kDefault;  // main thread only
 
 		// lodlite_cli names the model's root this way (writeStandInModels).
 		std::string nodeName(std::string_view world, std::int32_t x, std::int32_t y)
@@ -98,13 +119,35 @@ namespace lodlite::lod
 			return false;
 		}
 
-		void finishAttach(RE::FormID cellId, const std::string& world, std::int32_t cx, std::int32_t cy, const std::string& path, CloneResult res)
+		void detachStandIn(RE::NiNode& cell3D, const std::string& name)
+		{
+			for (auto& child : cell3D.GetChildren()) {
+				if (child && _stricmp(child->name.c_str(), name.c_str()) == 0) {
+					RE::NiPointer<RE::NiNode> hold(child->AsNode());
+					cell3D.DetachChild(child.get());
+					if (hold)
+						QueueDetach(std::move(hold));
+					return;
+				}
+			}
+		}
+
+		std::string standInNifPath(std::string_view world, Season fileSeason, std::int32_t cx, std::int32_t cy)
+		{
+			if (fileSeason == Season::kDefault)
+				return std::format("lodlite\\standins\\{}\\{}.{}.nif", world, cx, cy);
+			return std::format("lodlite\\standins\\{}\\{}\\{}.{}.nif", world, SeasonSuffix(fileSeason), cx, cy);
+		}
+
+		void finishAttach(RE::FormID cellId, const std::string& world, Season season, std::int32_t cx, std::int32_t cy, const std::string& path, CloneResult res)
 		{
 			inflight.erase(cellId);
 			if (!res.node) {
 				logger::warn("stand-ins: cannot load meshes\\{}", path);
 				return;
 			}
+			if (season != CurrentSeason())
+				return;  // season changed while loading; tick will re-attach for the current season
 			auto* cell = RE::TESForm::LookupByID<RE::TESObjectCELL>(cellId);
 			if (!cell || !cell->IsExteriorCell() || !cell->IsAttached())
 				return;
@@ -127,6 +170,7 @@ namespace lodlite::lod
 			cell3D->AttachChild(res.node.get(), false);  // appended: the cell node's own children keep their slots
 			RE::NiUpdateData update{};
 			res.node->Update(update);
+			attachedCells[cellId] = season;
 			const double attachMs = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t0).count();
 			if (prof::Enabled())
 				prof::NoteSlowest("standin", path, attachMs);
@@ -144,13 +188,17 @@ namespace lodlite::lod
 			const auto* xy = cell->GetCoordinates();
 			RE::NiNode* cell3D = data.loadedData ? data.loadedData->cell3D.get() : nullptr;
 			const char* world = data.worldSpace->GetFormEditorID();
-			if (!xy || !cell3D || !world || !*world || !lists.has(world, xy->cellX, xy->cellY))
+			const Season season = CurrentSeason();
+			Season fileSeason = Season::kDefault;
+			if (!xy || !cell3D || !world || !*world || !lists.has(world, season, xy->cellX, xy->cellY, fileSeason))
 				return;
 			const std::string name = nodeName(world, xy->cellX, xy->cellY);
-			if (attached(*cell3D, name))
+			if (attached(*cell3D, name)) {
+				attachedCells[cellId] = season;
 				return;
+			}
 
-			const std::string path = std::format("lodlite\\standins\\{}\\{}.{}.nif", world, xy->cellX, xy->cellY);
+			const std::string path = standInNifPath(world, fileSeason, xy->cellX, xy->cellY);
 			if (!CloneLoaderFailed()) {
 				if (inflight.contains(cellId))
 					return;
@@ -160,8 +208,8 @@ namespace lodlite::lod
 				req.applyTextureSwaps = false;
 				req.applyDirectionalMaterial = false;
 				req.priority = true;
-				QueueCloneLoad(std::move(req), [cellId, worldName = std::string(world), cx = xy->cellX, cy = xy->cellY, path](CloneResult res) {
-					finishAttach(cellId, worldName, cx, cy, path, std::move(res));
+				QueueCloneLoad(std::move(req), [cellId, worldName = std::string(world), season, cx = xy->cellX, cy = xy->cellY, path](CloneResult res) {
+					finishAttach(cellId, worldName, season, cx, cy, path, std::move(res));
 				});
 				return;
 			}
@@ -187,10 +235,44 @@ namespace lodlite::lod
 			cell3D->AttachChild(node, false);  // appended: the cell node's own children keep their slots
 			RE::NiUpdateData update{};
 			node->Update(update);
+			attachedCells[cellId] = season;
 			const double ms = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t0).count();
 			if (prof::Enabled())
 				prof::NoteSlowest("standin", path, ms);
 			logger::info("stand-ins: {} {},{} attached ({:.1f} ms)", world, xy->cellX, xy->cellY, ms);
+		}
+
+		void tickStandInSeason()
+		{
+			const Season live = CurrentSeason();
+			if (live == lastTickSeason)
+				return;
+			lastTickSeason = live;
+			if (attachedCells.empty())
+				return;
+			std::vector<RE::FormID> toReattach;
+			for (auto it = attachedCells.begin(); it != attachedCells.end();) {
+				auto* cell = RE::TESForm::LookupByID<RE::TESObjectCELL>(it->first);
+				if (!cell || !cell->IsExteriorCell() || !cell->IsAttached()) {
+					it = attachedCells.erase(it);
+					continue;
+				}
+				if (it->second != live) {
+					auto& data = cell->GetRuntimeData();
+					const auto* xy = cell->GetCoordinates();
+					RE::NiNode* cell3D = data.loadedData ? data.loadedData->cell3D.get() : nullptr;
+					const char* world = data.worldSpace ? data.worldSpace->GetFormEditorID() : nullptr;
+					if (xy && cell3D && world && *world) {
+						detachStandIn(*cell3D, nodeName(world, xy->cellX, xy->cellY));
+						toReattach.push_back(it->first);
+					}
+					it = attachedCells.erase(it);
+					continue;
+				}
+				++it;
+			}
+			for (RE::FormID id : toReattach)
+				attach(id);
 		}
 
 		class CellLoaded final : public RE::BSTEventSink<RE::TESCellFullyLoadedEvent>
@@ -212,6 +294,8 @@ namespace lodlite::lod
 	void InstallStandIns()
 	{
 		StartCloneLoader();
+		if (SeasonsActive())
+			engine::AddFrameCallback([] { tickStandInSeason(); });
 		static CellLoaded sink;
 		auto* events = RE::ScriptEventSourceHolder::GetSingleton();
 		if (!events) {

@@ -48,8 +48,10 @@ struct BaseObject {
 	// after the original, so the LOD lookup falls back to these names.
 	std::vector<std::string> earlierModels;
 	std::array<std::string, 4> lod;  // STAT MNAM: LOD models for levels 4, 8, 16, 32
-	// STAT DNAM: directional material (MATO) the engine projects onto upward faces (snow, ash, moss).
+	// STAT DNAM: directional material (MATO) the engine projects onto upward faces (snow, ash, moss),
+	// and DNAM flag bit 0 (kConsideredSnow: TESObjectSTAT::IsSnowObject).
 	uint32_t material = 0;
+	bool snowObject = false;
 	// MODL's MODS: texture sets the game puts on some of the model's shapes.
 	std::vector<AlternateTexture> alternates;
 	// OBND: object bounds (minX, minY, minZ, maxX, maxY, maxZ) in model units.
@@ -140,11 +142,20 @@ struct MaterialObject {
 	bool snowFlag = false;    // DATA +0x30 bit 0 (SSE 52-byte DATA): Snow directional material
 };
 
+// LTEX metadata beyond TNAM (used for Seasons of Skyrim winter auto-swaps and EDID lookups).
+struct LandTextureInfo {
+	std::string editorId;
+	uint32_t materialType = 0;  // MNAM -> MATT
+	bool hasGrass = false;      // any GNAM entry present
+};
+
 struct WorldModel {
 	std::unordered_map<uint32_t, BaseObject> bases;
 	std::unordered_map<uint32_t, MaterialObject> materials;
 	std::unordered_map<uint32_t, TextureSet> textureSets;
 	std::unordered_map<uint32_t, uint32_t> landTextures;  // LTEX -> its TXST (TNAM; 0: none)
+	std::unordered_map<uint32_t, LandTextureInfo> landTextureInfo;  // LTEX -> EDID / MATT / GNAM
+	std::unordered_map<uint32_t, std::string> materialTypes;        // MATT -> MNAM name (e.g. "Grass", "Dirt")
 	std::unordered_map<uint32_t, Location> locations;
 	std::unordered_map<uint32_t, std::string> regions;  // REGN FormID -> EDID (for BOS [Forms|Region])
 	std::unordered_map<uint32_t, Worldspace> worlds;

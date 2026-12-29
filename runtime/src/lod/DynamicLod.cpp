@@ -3,6 +3,7 @@
 #include "engine/Frame.h"
 #include "lod/CloneLoader.h"
 #include "lod/Occlusion.h"
+#include "lod/Seasons.h"
 #include "util/GamePath.h"
 #include "util/Profile.h"
 
@@ -12,6 +13,7 @@
 #include <chrono>
 #include <cmath>
 #include <fstream>
+#include <map>
 #include <mutex>
 #include <sstream>
 #include <string>
@@ -39,6 +41,7 @@ namespace lodlite::lod
 			constexpr std::uint32_t kChildWorld = 1u << 4;
 			constexpr std::uint32_t kUseBaseSwaps = 1u << 5;
 			constexpr std::uint32_t kStartsDisabled = 1u << 6;
+			constexpr std::uint32_t kWinterSnow = 1u << 7;
 		}
 
 		using Clock = std::chrono::steady_clock;
@@ -146,15 +149,20 @@ namespace lodlite::lod
 			float maxEntryDist = 0.0f;
 		};
 
-		WorldData readWorld(std::string_view world)
+		WorldData readWorld(std::string_view world, Season season)
 		{
 			WorldData wd;
 			wd.read = true;
-			const std::string path = std::format("Data\\lodlite\\{}.dynamic", world);
+			std::string path = std::format("Data\\lodlite\\{}{}.dynamic", world, SeasonFileSuffix(season));
 			std::ifstream in(lodlite::util::GamePath(path));
+			if (!in && season != Season::kDefault) {
+				path = std::format("Data\\lodlite\\{}.dynamic", world);
+				in.open(lodlite::util::GamePath(path));
+			}
 			std::string line;
 			if (!in || !std::getline(in, line)) {
-				logger::info("dynamic: no list for {}", world);
+				if (season == Season::kDefault)
+					logger::info("dynamic: no list for {}", world);
 				return wd;
 			}
 			if (line.ends_with('\r'))
@@ -217,7 +225,8 @@ namespace lodlite::lod
 				wd.cells[cellKey(cx, cy)].push_back(e.id);
 				wd.all.push_back(std::move(e));
 			}
-			logger::info("dynamic: {} entries in {} cells listed for {}{}", wd.all.size(), wd.cells.size(), world,
+			logger::info("dynamic: {} entries in {} cells listed for {}{}{}", wd.all.size(), wd.cells.size(), world,
+				season == Season::kDefault ? std::string{} : std::format(" ({})", SeasonSuffix(season)),
 				unresolved ? std::format(" ({} unresolved entries skipped)", unresolved) : "");
 			return wd;
 		}
@@ -283,12 +292,12 @@ namespace lodlite::lod
 				std::uint32_t orderedNodes = 0;
 			};
 
-			const WorldData& DataOf(RE::TESWorldSpace* a_world)
+			const WorldData& DataOf(RE::TESWorldSpace* a_world, Season a_season)
 			{
-				auto& wd = worlds_[a_world];
+				auto& wd = worlds_[{ a_world, a_season }];
 				if (!wd.read) {
 					const char* id = a_world->GetFormEditorID();
-					wd = readWorld(id && *id ? id : std::format("{:08X}", a_world->GetFormID()));
+					wd = readWorld(id && *id ? id : std::format("{:08X}", a_world->GetFormID()), a_season);
 				}
 				return wd;
 			}
@@ -365,7 +374,7 @@ namespace lodlite::lod
 						logger::warn("dynamic: cannot load meshes\\{} (logged once per model)", a_model);
 					return;
 				}
-				const auto& wd = DataOf(currentWorld_);
+				const auto& wd = DataOf(currentWorld_, currentSeason_);
 				if (a_entryId >= wd.all.size()) {
 					active_.erase(it);
 					return;
@@ -504,13 +513,19 @@ namespace lodlite::lod
 					lastEyeValid_ = false;
 				}
 
-				if (world != currentWorld_) {
+				const Season liveSeason = CurrentSeason();
+				if (world != currentWorld_ || liveSeason != currentSeason_) {
+					const bool seasonChanged = (world == currentWorld_ && liveSeason != currentSeason_);
 					ClearActive();
 					currentWorld_ = world;
+					currentSeason_ = liveSeason;
 					lastEval_ = {};
 					lastEyeValid_ = false;
-					if (world)
-						logger::info("dynamic: entered worldspace {}", world->GetFormEditorID() ? world->GetFormEditorID() : "(unnamed)");
+					if (seasonChanged)
+						logger::info("dynamic: season changed to {}", SeasonName(liveSeason));
+					else if (world)
+						logger::info("dynamic: entered worldspace {}{}", world->GetFormEditorID() ? world->GetFormEditorID() : "(unnamed)",
+							liveSeason == Season::kDefault ? std::string{} : std::format(" ({})", SeasonSuffix(liveSeason)));
 				}
 				if (!world || !player)
 					return;
@@ -537,7 +552,7 @@ namespace lodlite::lod
 				if (!EnsureRoots())
 					return;
 
-				const auto& wd = DataOf(world);
+				const auto& wd = DataOf(world, currentSeason_);
 				if (wd.all.empty())
 					return;
 
@@ -675,6 +690,7 @@ namespace lodlite::lod
 					req.base = (e.flags & Flag::kUseBaseSwaps) ? RE::TESForm::LookupByID<RE::TESBoundObject>(e.base) : nullptr;
 					req.applyTextureSwaps = (e.flags & Flag::kUseBaseSwaps) != 0;
 					req.applyDirectionalMaterial = (e.flags & Flag::kUseBaseSwaps) != 0;
+					req.applyWinterSnow = (e.flags & Flag::kWinterSnow) != 0;
 					req.isLive = [this, gen] { return generation_.load(std::memory_order_acquire) == gen; };
 					QueueCloneLoad(std::move(req), [this, gen, id = c.id, modelPath = e.model](CloneResult res) {
 						OnCloneReady(gen, id, modelPath, std::move(res));
@@ -703,8 +719,9 @@ namespace lodlite::lod
 			}
 
 			Config cfg_;
-			std::unordered_map<RE::TESWorldSpace*, WorldData> worlds_;
+			std::map<std::pair<RE::TESWorldSpace*, Season>, WorldData> worlds_;
 			RE::TESWorldSpace* currentWorld_ = nullptr;
+			Season currentSeason_ = Season::kDefault;
 			std::unordered_map<std::uint32_t, ActiveEntry> active_;
 			std::unordered_set<std::string> unloadable_;
 			RE::NiPointer<RE::NiNode> root_, staticRoot_, animRoot_;

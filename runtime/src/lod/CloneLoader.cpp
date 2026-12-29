@@ -2,6 +2,7 @@
 
 #include "engine/Frame.h"
 #include "engine/HavokThread.h"
+#include "lod/Seasons.h"
 #include "util/Profile.h"
 
 #include <algorithm>
@@ -300,6 +301,8 @@ namespace lodlite::lod
 									res.material == DirectionalMaterial::kMultipass ? "multipass directional material not applied" : "no shape takes its directional material");
 							}
 						}
+						if (job.req.applyWinterSnow && res.material != DirectionalMaterial::kApplied)
+							res.material = ApplyWinterSnow(*res.node, job.req.base);
 						if (job.req.applyTextureSwaps && (!job.req.isLive || job.req.isLive()))
 							PrewarmTextureSwaps(job.req.base, prewarmed);
 					}
