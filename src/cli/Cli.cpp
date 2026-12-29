@@ -76,7 +76,7 @@ Args parse(int argc, char** argv)
 		else if (k == "--profile-dir") a.mo2.profileDir = u8path(v);
 		else if (k == "--skyrim-ini") a.mo2.skyrimIni = u8path(v);
 		else if (k == "--profile") a.profile = v;
-		else if (k == "--world") a.world = v;
+		else if (k == "--world") a.world = iequals(v, "all") ? "all" : v;
 		else if (k == "--compare") a.compare = u8path(v);
 		else if (k == "--file") a.target = v;
 		else if (k == "--lod") a.lod = v;
@@ -138,6 +138,7 @@ Args parse(int argc, char** argv)
 			a.terrainNormalBc5 = lv == "bc5";
 		}
 		else if (k == "--terrain-force") a.terrainForce = v != "0";
+		else if (k == "--seasons") a.seasons = v != "0";
 		else if (k == "--cache") a.cache = u8path(v);
 		else if (k == "--report") a.report = u8path(v);
 		else if (k == "--out") a.out = u8path(v);
@@ -153,6 +154,8 @@ Args parse(int argc, char** argv)
 				a.levels.push_back(toInt(k, std::string_view(v).substr(p, q - p), 1));
 				p = q == std::string::npos ? v.size() : q + 1;
 			}
+			if (a.levels.empty())
+				throw std::runtime_error("--levels: empty");
 		}
 		else
 			throw std::runtime_error("unknown option " + k);

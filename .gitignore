@@ -1,5 +1,9 @@
 build/
+out/
 .cache/
 reports/
 probe/captures/
 __pycache__/
+build.local.cmd
+runtime/build.local.cmd
+runtime/extern/

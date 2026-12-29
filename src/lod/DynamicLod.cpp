@@ -258,7 +258,8 @@ nif::NifAnimationInfo DynamicModelIndex::inspect(const std::string& meshPath, co
 
 DynamicSelection collectDynamicRefs(const world::WorldModel& model, const world::Worldspace& world,
 	const std::vector<ChildWorldLod>& merged, const LodModelIndex* lodModels,
-	const DynamicModelIndex& dynamicModels, const vfs::AssetSource& assets)
+	const DynamicModelIndex& dynamicModels, const vfs::AssetSource& assets,
+	const WinterSnowContext* winterSnow)
 {
 	DynamicSelection sel;
 	const auto refs = worldRefs(&world, merged);
@@ -308,6 +309,11 @@ DynamicSelection collectDynamicRefs(const world::WorldModel& model, const world:
 		if (!isCand && !isLight)
 			continue;
 
+		// Pure InitiallyDisabled refs with no enable parent and no quest reference are permanently
+		// mod-disabled (standard UDR-safe removal pattern): omit from night-glow and dynamic LOD.
+		if (r.startsDisabled && !r.switchable)
+			continue;
+
 		const auto dynLod = findDynForBase(base);
 		const auto glowLod = isCand ? findGlowForBase(base) : std::nullopt;
 
@@ -344,6 +350,8 @@ DynamicSelection collectDynamicRefs(const world::WorldModel& model, const world:
 			const bool hasShippedLod = lodModels && chooseLodModel(base, 0, lodModels, assets).has_value();
 			const auto fullInfo = dynamicModels.inspect(base.model, assets);
 			if (!fullInfo.readable && !dynLod)
+				continue;
+			if (!dynLod && fullInfo.hasPath)
 				continue;
 			const float size = fullInfo.diagonal * r.scale;
 			const float minSize = base.kind == world::BaseKind::Tree ? 384.0f : 512.0f;
@@ -423,8 +431,10 @@ DynamicSelection collectDynamicRefs(const world::WorldModel& model, const world:
 				continue;
 		}
 		const auto fullInfo = dynamicModels.inspect(base.model, assets);
+		if (!fullInfo.readable || fullInfo.hasPath)
+			continue;
 		const bool waterFeature = (fullInfo.hasWater || fullInfo.hasEffect) && isWaterfallOrStream(base.model);
-		if (!fullInfo.readable || (!fullInfo.animated && !waterFeature))
+		if (!fullInfo.animated && !waterFeature)
 			continue;
 		const float size = fullInfo.diagonal * r.scale;
 		const float minAnimSize = (isKeyAnimatedLandmark(base.model) || waterFeature) ? 128.0f : 450.0f;
@@ -444,18 +454,28 @@ DynamicSelection collectDynamicRefs(const world::WorldModel& model, const world:
 		++sel.stats.animated;
 	}
 
+	if (winterSnow) {
+		for (auto& e : sel.entries) {
+			if (!(e.flags & DynamicFlag::UseBaseSwaps))
+				continue;
+			if (const auto bit = model.bases.find(e.baseId); bit != model.bases.end() &&
+				winterSnow->wantsCloneSnow(e.refId, e.baseId, bit->second))
+				e.flags |= DynamicFlag::WinterSnow;
+		}
+	}
+
 	sel.stats.total = sel.entries.size();
 	sel.stats.excludedFromStatic = sel.staticExclusions.size();
 	return sel;
 }
 
-std::string dynamicListPath(std::string_view world)
+std::string dynamicListPath(std::string_view world, SeasonId season)
 {
-	return std::format("lodlite\\{}.dynamic", vfs::normalizePath(world));
+	return std::format("lodlite\\{}{}.dynamic", vfs::normalizePath(world), seasonFileSuffix(season));
 }
 
 DynamicStats writeDynamicList(const fs::path& out, const world::WorldModel& model, std::string_view world,
-	const DynamicSelection& sel, const RotationConvention& rotation)
+	const DynamicSelection& sel, const RotationConvention& rotation, SeasonId season)
 {
 	DynamicStats st = sel.stats;
 	struct Line {
@@ -496,7 +516,7 @@ DynamicStats writeDynamicList(const fs::path& out, const world::WorldModel& mode
 	for (const auto& l : lines)
 		text += l.text;
 
-	const fs::path file = pathBelow(out, dynamicListPath(world));
+	const fs::path file = pathBelow(out, dynamicListPath(world, season));
 	if (readText(file) == text)
 		return st;
 	replaceFile(file, text);
@@ -504,16 +524,16 @@ DynamicStats writeDynamicList(const fs::path& out, const world::WorldModel& mode
 	return st;
 }
 
-bool removeDynamicList(const fs::path& out, std::string_view world)
+bool removeDynamicList(const fs::path& out, std::string_view world, SeasonId season)
 {
 	std::error_code ec;
-	return fs::remove(pathBelow(out, dynamicListPath(world)), ec);
+	return fs::remove(pathBelow(out, dynamicListPath(world, season)), ec);
 }
 
-bool dynamicListCurrent(const fs::path& out, std::string_view world)
+bool dynamicListCurrent(const fs::path& out, std::string_view world, SeasonId season)
 {
 	std::error_code ec;
-	return fs::exists(pathBelow(out, dynamicListPath(world)), ec);
+	return fs::exists(pathBelow(out, dynamicListPath(world, season)), ec);
 }
 
 }

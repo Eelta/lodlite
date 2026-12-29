@@ -1,36 +1,37 @@
 # EasyLod - lodlite
 
-Local v0.8.5-alpha integration for **Skyrim SE 1.5.97** + **MO2 2.4.4**, based on lodlite by **Mentally0Unstable**. The merged upstream source is `6021379`, tag `v0.8.5-alpha` (with `2e4c525` v0.8.4-alpha; v0.8.1-alpha through v0.8.5-alpha on top of `d90c918` v0.8.0-alpha), with the fork's SE 1.5.97 ABI port, PyQt5/MO2 2.4.4 compatibility, Cabbage Rift/CurrentProfile rules, `--terrain-only` and high-resolution terrain options retained. Upstream 0.8.4 adds compact seamless tree LOD cards plus child-world LOD-proxy/NAVM-bounded stand-ins; 0.8.5 adds opaque-alpha copies for low-alpha non-atlased opaque LOD diffuses. The original upstream instructions below describe other runtimes; for this build use [SE-1597.md](SE-1597.md).
+Local v0.10.0-alpha integration for **Skyrim SE 1.5.97** + **MO2 2.4.4 / 2.5.x**, based on lodlite by **Mentally0Unstable**. The merged upstream source is `2a4f778`, tag `v0.10.0-alpha` (v0.8.6 through v0.10.0 on top of the previously merged `6021379` v0.8.5-alpha), with the fork's SE 1.5.97 ABI port, PyQt5/MO2 2.4.4 compatibility (also runs on PyQt6/MO2 2.5.x), Cabbage Rift/CurrentProfile rules, `--terrain-only` and high-resolution terrain options retained. Upstream 0.8.6–0.10.0 adds tree-atlas streaming / per-world image cache release, skips spline/skeletal animated NIFs in AutoLod, runtime TVDT clone culling, audit fixes, and Seasons of Skyrim LOD (`WIN`/`SPR`/`SUM`/`AUT`) plus runtime seasonal switching; see [SE-1597.md](SE-1597.md) for the fork's SE 1.5.97 notes. The upstream feature list below is kept for reference; this fork only ships the SE 1.5.97 runtime.
 
-> **Skyrim SE 1.5.97 / MO2 2.4.4 fork:** the offline builder (`lodlite_cli.exe`), the MO2 plugin
-> (PyQt5 / MO2 2.4.4) and the SKSE runtime (CommonLibSSE-NG, SE-only 1.5.97 build with load-time
-> ABI checks) target SE 1.5.97. Upstream's README still advertises AE 1.6.1170 and MO2 2.5+ only;
-> upstream's runtime source is actually universal (SE 1.5.97 + AE/GOG 1.6.x + AE 1.7.x), while its
-> MO2 plugin uses PyQt6 scoped enums that MO2 2.4.4/PyQt5 does not provide. See [SE-1597.md](SE-1597.md).
+> **Skyrim SE 1.5.97 / MO2 fork:** the offline builder (`lodlite_cli.exe`), the MO2 plugin
+> (PyQt5/MO2 2.4.4 through PyQt6/MO2 2.5.x) and the SKSE runtime (CommonLibSSE-NG, SE-only
+> 1.5.97 build with load-time ABI checks) target SE 1.5.97. See [SE-1597.md](SE-1597.md).
 
-lodlite automatically builds object, tree, and terrain LOD directly from your active MO2 load order before the game launches — rebuilding only what changed (~2 seconds when nothing changed) — replacing the manual TexGen / DynDOLOD / xLODGen output workflow with **no generated `.esm`/`.esp` plugins**.
+lodlite automatically builds object, tree, terrain, and occlusion LOD directly from your active MO2 load order before the game launches — rebuilding only what changed (~2 seconds when nothing changed) — replacing the manual TexGen / DynDOLOD / xLODGen output workflow with **no generated `.esm`/`.esp` plugins**.
 
 ## Features
 
 - **One-button incremental LOD in MO2:** Runs automatically before `skse64_loader.exe` / `SkyrimSE.exe` starts (or on demand from MO2's Tools menu → `lodlite: Update LOD`). Rebuilds only chunks/tiles whose plugins, meshes, textures, or BOS swaps changed.
 - **Zero generated plugins:** No `DynDOLOD.esm`, `DynDOLOD.esp`, or `Occlusion.esp`. Safe to enable, disable, or update mid-playthrough without affecting save plugin order.
-- **Object LOD + AutoLod:** Uses shipped `_lod` models from vanilla/mods when available and automatically simplifies full models with `meshoptimizer` when none exist (with refraction shader filtering, ground-blend skirt removal, MODS alternate textures, BOS `_SWAP.ini` support, and BC7 object atlasing).
+- **Object LOD + AutoLod:** Uses shipped `_lod` models from vanilla/mods when available and automatically simplifies full models with `meshoptimizer` when none exist (with refraction shader filtering, ground-blend skirt removal, MODS alternate textures, BOS `_SWAP.ini` support, optional Level 32 map LOD, and BC7 object atlasing).
 - **Tree LOD:** GPU-baked billboard clouds (each leaf on exactly one small flat card, so airy crowns keep their gaps), cached by content hash, matching the active modlist's exact tree meshes and textures.
 - **Terrain LOD:** Generates `.btr` terrain & water meshes (including water-only ocean tiles) plus linear-light diffuse and normal maps directly from `LAND` records, matching TruePBR / Community Shaders landscapes.
+- **Zero-plugin TVDT Occlusion:** Computes conservative per-world `.tvdt` visibility tables and injects them at runtime (fixing ocean/terrain holes and culling hidden MidRing/DynamicLod clones behind ridges without an `Occlusion.esp`).
+- **Seasons of Skyrim support:** Automatically detects `po3_SeasonsOfSkyrim.dll` and generates incremental seasonal terrain, object, tree, MidRing, DynamicLod, and StandIn LODs (`WIN`/`SPR`/`SUM`/`AUT`) plus Winter snow shaders (`objsnow` + runtime single-pass snow projection), sharing atlases and fast-copying unchanged chunks/tiles with zero overhead when Seasons is not installed.
 - **PGLite / TruePBR aware:** Reads `PBRNifPatcher` configs directly so distant object and terrain LOD follow your PBR setup without needing pre-patched meshes.
 - **Standalone texture stitching:** Automatically derives stitch rules from shipped LOD textures and synthesizes `*noalpha` textures without requiring `DynDOLOD` to be installed (if `Tools\DynDOLOD\Configs` is present, its rules are used as an optional bonus).
 - **SKSE Runtime (`lodlite.dll`):**
   - **MidRing:** Replaces Skyrim's buggy large-reference loader with a multithreaded Havok-safe full-model clone ring across all plugins (fixes non-ESM / overridden large refs and gives TruePBR across `uLargeRefLODGridSize`).
   - **StandIns:** Keeps child-world city LOD visible in loaded exterior cells without an ESP.
-  - **Dynamic LOD:** Runtime quest-stage / enable-parent switching and night-glow LOD clones.
+  - **Dynamic LOD:** Runtime quest-stage / enable-parent switching, night-glow windows, and animated landmarks (windmills, waterwheels, waterfalls, fires, ships).
+  - **Occlusion Hook:** Serves generated `Data\lodlite\<world>.tvdt` to `BGSTerrainNode::CheckVisibility` and optionally culls occluded MidRing & DynamicLod clones.
 
 ## Requirements
 
 - **Skyrim Special Edition 1.5.97** for this fork's runtime build and plugin (SE build in `SE-1597.md`); upstream's
-  official alpha builds target **1.6.1170 (AE)** only — their offsets are 1.6.1170-only.
-- **SKSE64 2.0.20** for 1.5.97 (upstream: SKSE64 for 1.6.1170).
+  official runtime builds target **AE/GOG 1.6.x / AE 1.7.x** — this fork ships only the SE 1.5.97 runtime.
+- **SKSE64 2.0.20** for 1.5.97.
 - **Address Library for SKSE Plugins** for 1.5.97 (`version-1-5-97-0.bin`) for the SE runtime.
-- **Mod Organizer 2** 2.4.4 for this fork's plugin (upstream: MO2 2.5+).
+- **Mod Organizer 2** 2.4.4 (PyQt5) or 2.5.x (PyQt6) for this fork's plugin; the plugin resolves both scoped and flat Qt enum names.
 - **Recommended:** **LOD Refresh Bug Fix** (`SkyrimLODFixes.dll`) — fixes vanilla engine LOD manager cleanup on fast-travel/worldspace changes and a tree-LOD culling race crash.
 - **Recommended asset packs (keep enabled):** `DynDOLOD Resources SE` and any static `_lod` mesh packs your modlist uses (`Far Object LOD Improvement Project`, `ERM`, `Mountain LOD Helper`, etc.). These are input mesh libraries, not tool outputs.
 
@@ -54,18 +55,23 @@ There are two files to install:
 
 ## Configuration
 
-- **Runtime (`Data\SKSE\Plugins\lodlite.ini`):** Toggle `[MidRing]`, `[StandIns]`, and `[Dynamic]`, or adjust `fDistanceScale`, `fNightStart`, `fNightEnd`, and `iMaxActive`.
-- **MidRing performance tuning:** MidRing uses your existing `SkyrimPrefs.ini` `[General] uLargeRefLODGridSize` (e.g. `11`, `9`, `7`, or `5`). Lowering it reduces distant full-model GPU load; setting `[MidRing] bEnabled = 0` falls back to vanilla engine large refs.
-- **MO2 plugin settings:** In MO2 **Settings → Plugins → lodlite**, configure `output_mod`, `runtime_mod`, and `executables`. Unchecking the `lodlite - Output` mod in MO2 turns lodlite builds off cleanly.
+- **Runtime (`Data\SKSE\Plugins\lodlite.ini`):**
+  - `[MidRing]`: `bEnabled` (uses `SkyrimPrefs.ini` `[General] uLargeRefLODGridSize`; setting `0` falls back to vanilla engine large refs).
+  - `[StandIns]`: `bEnabled`.
+  - `[Dynamic]`: `bEnabled`, `fDistanceScale`, `fNightStart`, `fNightEnd`, `iMaxActive`, `iMaxOrderedNodes`.
+  - `[Occlusion]`: `bEnabled`, `bCullClones`.
+  - `[Seasons]`: `bEnabled` (queries `po3_SeasonsOfSkyrim.dll`'s public `GetCurrentSeason` API with INI+Calendar fallback).
+  - `[Debug]`: `bProfileStutters`, `fSpikeThresholdMs`.
+- **MO2 plugin settings:** In MO2 **Settings → Plugins → lodlite**, configure `executables`, `output_mod`, `runtime_mod`, `terrain_vertex_colors`, `terrain_only`, `terrain_texture_size`, `terrain_repeats_per_cell`, `terrain_normal_bc5`, `map_lod32`, `seasons`, `exclude_worlds`, and `warn_missing_runtime`. Unchecking the `lodlite - Output` mod in MO2 turns lodlite builds off cleanly.
 - **Logs:**
-  - Build log: `<MO2 Instance>\logs\lodlite.log`
+  - Build log: `<MO2 Instance>\logs\lodlite.log` (previous run kept in `lodlite.prev.log`)
   - Runtime SKSE log: `Documents\My Games\Skyrim Special Edition\SKSE\lodlite.log`
 
 ## Current Alpha Limitations
 
-- **Skyrim AE 1.6.1170 runtime + MO2 only** (no SE 1.5.97, VR, or Vortex plugin yet). This fork adds an SE 1.5.97 / MO2 2.4.4 port — offline builder, MO2 plugin and an SE-only 1.5.97 SKSE runtime (pending in-game validation) — see [SE-1597.md](SE-1597.md); upstream's official alpha builds remain AE 1.6.1170-only.
-- **Dynamic LOD animations** (e.g. spinning windmill sails at LOD distance) are still work-in-progress; quest-stage switching and night-glow LOD are active.
-- **Occlusion (`TVDT`)** is not injected yet (parked unless performance testing shows a need).
+- **MO2 only** (no Vortex plugin or Skyrim VR build yet).
+- **Grass LOD** is not implemented yet.
+- **This fork ships the SE 1.5.97 runtime only** (load-time ABI gates; not for AE 1.6.x/1.7.x). New 0.9.0/0.10.0 runtime features (TVDT clone culling, Seasons switching) are compiled into the SE build but not yet validated in game; see [SE-1597.md](SE-1597.md).
 - **City LOD sheets without `TexGen Output`:** Far city sheets beyond `MidRing` fall back to `DynDOLOD Resources SE` textures rather than 3D-rendered TexGen sheets.
 
 ## Building From Source
@@ -80,8 +86,9 @@ Windows, Visual Studio 2022 (MSVC), CMake, Ninja, and vcpkg (manifest mode):
 
 - **nifly** by ousnius (GPL-3.0) — NIF reading and writing.
 - **meshoptimizer** by Arseny Kapoulkine (MIT) — terrain and AutoLod mesh simplification.
+- **xatlas** by Jonathan Young (MIT) — UV unwrapping.
 - **DirectXTex** (MIT) — DDS encoding/decoding and linear-light mip generation.
-- **CommonLibSSE-NG** (MIT) — SKSE AE runtime integration.
+- **CommonLibSSE-NG** (MIT) — universal SKSE SE/AE runtime integration.
 - Terrain LOD material selection and texture baking logic ported from **PenguLOD** (GPL-3.0). Occlusion TVDT layout learned from **PenguLOD** and **AnvilLOD** (GPL-3.0) and validated against xLODGen / DynDOLOD by Sheson.
 
 ## License

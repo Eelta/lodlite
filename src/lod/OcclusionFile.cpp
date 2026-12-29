@@ -310,6 +310,8 @@ OcclusionFileStats writeWorldTvdt(const fs::path& out, const world::WorldModel& 
 
 	auto addWorldRefs = [&](const world::Worldspace& w, bool raiseTarget, bool markActive) {
 		for (const auto& [id, r] : w.refs) {
+			if ((r.flags & esp::RecFlag::Deleted) != 0)
+				continue;
 			if (r.startsDisabled && !r.switchable)
 				continue;
 			const auto bit = model.bases.find(r.base);
@@ -377,8 +379,20 @@ OcclusionFileStats writeWorldTvdt(const fs::path& out, const world::WorldModel& 
 			if (&cw == m.world)
 				mergedIds.insert(cid);
 	}
+	auto resolvesToWorld = [&](uint32_t cid) -> bool {
+		uint32_t cur = cid;
+		for (int depth = 0; depth < 8; ++depth) {
+			const auto it = model.worlds.find(cur);
+			if (it == model.worlds.end() || !it->second.parent || (it->second.parentFlags & world::kParentUseLod) == 0)
+				return false;
+			if (it->second.parent == worldId)
+				return true;
+			cur = it->second.parent;
+		}
+		return false;
+	};
 	for (const auto& [cid, cw] : model.worlds) {
-		if (cw.parent == worldId && (cw.parentFlags & world::kParentUseLod) != 0)
+		if (resolvesToWorld(cid))
 			addWorldRefs(cw, mergedIds.contains(cid), true);
 	}
 

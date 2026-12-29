@@ -314,6 +314,8 @@ def main():
     args.accept |= args.accept_partial
     if args.accept and (args.skip_cold or args.skip_audit) and not args.accept_partial:
         sys.exit("--accept with a skipped part: later full runs could not compare that part. Run it whole, or add --accept-partial.")
+    if not os.environ.get("LODLITE_INSTANCE", "").strip():
+        sys.exit("Set LODLITE_INSTANCE=<MO2 instance path> (and optionally LODLITE_PROFILE) before running tools\\regress.py")
     if not CLI.exists():
         sys.exit(f"no {CLI}: build first")
     REPORTS.mkdir(parents=True, exist_ok=True)

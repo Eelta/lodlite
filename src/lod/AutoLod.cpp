@@ -81,7 +81,7 @@ namespace {
 uint64_t AutoLodConfig::key() const
 {
 	Fnv h;
-	h.add(enabled).add(3);  // generator version (bump when simplifyModel changes); 3: area-weighted per-shape budgets, permissive + sloppy fallback, no refraction shapes; 2: budget by size class
+	h.add(enabled).add(4);  // generator version (bump when simplifyModel or AutoLod mesh filtering changes); 4: skip spline-animated (NiPathInterpolator) and skeletally animated NIFs; 3: area-weighted per-shape budgets, permissive + sloppy fallback, no refraction shapes; 2: budget by size class
 	for (int i = 0; i < 4; ++i)
 		h.add(minSize[i]).add(maxError[i]);
 	for (auto& b : budgets) {

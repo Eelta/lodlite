@@ -25,9 +25,9 @@ namespace lodlite::lod {
 namespace fs = std::filesystem;
 
 namespace {
-	constexpr uint64_t kPluginKeyVersion = 2;
-	constexpr std::array<char, 8> kFormsMagic{'L', 'O', 'D', 'F', 'R', 'M', '0', '2'};
-	constexpr std::array<char, 8> kCacheMagic{'P', 'L', 'G', 'K', 'E', 'Y', '0', '3'};
+	constexpr uint64_t kPluginKeyVersion = 3;
+	constexpr std::array<char, 8> kFormsMagic{'L', 'O', 'D', 'F', 'R', 'M', '0', '3'};
+	constexpr std::array<char, 8> kCacheMagic{'P', 'L', 'G', 'K', 'E', 'Y', '0', '4'};
 	constexpr uint8_t kCellHasWater = 0x02;
 	constexpr float kWaterDefault = 1e30f;
 
@@ -329,11 +329,12 @@ namespace {
 
 		auto topFilter = [](Sig label) {
 			return label == sig("WRLD") || label == sig("TXST") || label == sig("MATO") || label == sig("LTEX") ||
-				label == sig("LCTN") || label == sig("QUST") || isBaseGroup(label);
+				label == sig("LCTN") || label == sig("REGN") || label == sig("QUST") || isBaseGroup(label);
 		};
 
 		std::unordered_map<uint32_t, uint32_t> worldGroupByLocal;
 		std::unordered_map<uint32_t, uint64_t> worldKeyByLocal;
+		std::unordered_map<uint32_t, bool> worldIsChild;
 		std::unordered_map<uint32_t, std::array<int32_t, 2>> cellGrid;
 		std::unordered_map<uint32_t, Fnv> ownByGroup;
 		std::vector<uint32_t> qustBuf;
@@ -442,6 +443,22 @@ namespace {
 						h.add(t).add(resolveKey(rd<uint32_t>(f, 0)));
 				});
 				out.records.push_back({key, h.h, *g, 0});
+			} else if (r.type == sig("REGN") && ctx.topLabel == r.type) {
+				if (forms->bosRegions.empty() && forms->bosRegionEdids.empty())
+					return;
+				const uint64_t key = resolveKey(r.formId);
+				if (!key)
+					return;
+				std::string edid;
+				forEachField(r.data(), [&](Sig t, std::span<const uint8_t> f) {
+					if (t == sig("EDID"))
+						edid = lower(zstr(f));
+				});
+				const bool matchKey = std::ranges::binary_search(forms->bosRegions, key);
+				const bool matchEdid = !edid.empty() && std::ranges::binary_search(forms->bosRegionEdids, Fnv{}.str(edid).h);
+				if (!matchKey && !matchEdid)
+					return;
+				out.records.push_back({key, Fnv{}.add(r.type).str(edid).h, kGlobalFormGroup, 0});
 			} else if (r.type == sig("QUST") && ctx.topLabel == r.type) {
 				if (r.flags & RecFlag::Deleted)
 					return;
@@ -497,6 +514,7 @@ namespace {
 
 				worldGroupByLocal[r.formId] = group;
 				worldKeyByLocal[r.formId] = worldKey;
+				worldIsChild[r.formId] = (parentKey != 0 && (parentFlags & world::kParentUseLod) != 0);
 
 				// WRLD header (identical ITM copies produce the exact same hash).
 				const uint64_t hdrRecKey = Fnv{worldKey}.add(sig("WRLD")).h;
@@ -548,13 +566,12 @@ namespace {
 				if (!hasGrid)
 					return;
 				cellGrid[r.formId] = {cx, cy};
-				if (locKey)
-					out.records.push_back({Fnv{worldKey}.add(sig("XLCN")).add(cx).add(cy).h, locKey, group, 0});
-				if (hasXclr) {
+				out.records.push_back({Fnv{worldKey}.add(sig("XLCN")).add(cx).add(cy).h, locKey, group, 0});
+				if (!forms->bosRegions.empty()) {
 					std::ranges::sort(matchedRegs);
 					matchedRegs.erase(std::ranges::unique(matchedRegs).begin(), matchedRegs.end());
 					Fnv rh;
-					rh.add(matchedRegs.size());
+					rh.add(hasXclr).add(matchedRegs.size());
 					for (uint64_t rk : matchedRegs)
 						rh.add(rk);
 					out.records.push_back({Fnv{worldKey}.add(sig("XCLR")).add(cx).add(cy).h, rh.h, group, 0});
@@ -562,6 +579,22 @@ namespace {
 				const bool hasWater = (flags & kCellHasWater) != 0;
 				out.records.push_back({Fnv{worldKey}.add(sig("XCLW")).add(cx).add(cy).h,
 					Fnv{}.add(hasWater).add(hasWater ? hashFloat(water) : uint64_t{0}).h, group, 0});
+			} else if (ctx.world && r.type == sig("NAVM") && ctx.cell) {
+				// Only child worldspaces sharing parent LOD use navmCells (to bound merged city footprints).
+				const auto childIt = worldIsChild.find(ctx.world);
+				if (childIt == worldIsChild.end() || !childIt->second)
+					return;
+				const auto git = worldGroupByLocal.find(ctx.world);
+				const auto wit = worldKeyByLocal.find(ctx.world);
+				const auto cit = cellGrid.find(ctx.cell);
+				if (git == worldGroupByLocal.end() || wit == worldKeyByLocal.end() || cit == cellGrid.end())
+					return;
+				const uint64_t navmKey = resolveKey(r.formId);
+				if (!navmKey)
+					return;
+				const uint64_t recKey = Fnv{wit->second}.add(sig("NAVM")).add(navmKey).h;
+				const uint64_t recVal = Fnv{}.add((r.flags & RecFlag::Deleted) != 0).add(cit->second[0]).add(cit->second[1]).h;
+				out.records.push_back({recKey, recVal, git->second, 0});
 			} else if (ctx.world && r.type == sig("LAND")) {
 				const auto git = worldGroupByLocal.find(ctx.world);
 				const auto wit = worldKeyByLocal.find(ctx.world);
@@ -840,7 +873,7 @@ namespace {
 	}
 }
 
-LodForms buildLodForms(const world::WorldModel& model, const BosStats* bos)
+LodForms buildLodForms(const world::WorldModel& model, const BosStats* bos, const SeasonsData* seasons)
 {
 	LodForms f;
 	std::unordered_map<std::string, uint32_t> groupIdxByName;
@@ -919,6 +952,39 @@ LodForms buildLodForms(const world::WorldModel& model, const BosStats* bos)
 				basesMap.emplace(bk, kGlobalFormGroup);
 		f.bosEdids = bos->extraBaseEdids;
 		f.bosRegions = bos->extraRegionKeys;
+		f.bosRegionEdids = bos->extraRegionEdids;
+	}
+	if (seasons && seasons->enabled) {
+		for (uint64_t bk : seasons->extraBaseKeys)
+			if (bk)
+				basesMap.emplace(bk, kGlobalFormGroup);
+		for (uint64_t lk : seasons->extraLtexKeys)
+			if (lk)
+				ltexsMap.emplace(lk, kGlobalFormGroup);
+		// Also track every resolved seasonal swap target base's MATO & TXST dependencies.
+		auto addBaseDeps = [&](uint32_t bid) {
+			assignGroup(basesMap, model.formKeys.of(bid), kGlobalFormGroup);
+			if (const auto it = model.bases.find(bid); it != model.bases.end()) {
+				if (it->second.material)
+					assignGroup(matosMap, model.formKeys.of(it->second.material), kGlobalFormGroup);
+				for (const auto& alt : it->second.alternates)
+					if (alt.textureSet)
+						assignGroup(txstsMap, model.formKeys.of(alt.textureSet), kGlobalFormGroup);
+			}
+		};
+		for (SeasonId sid : kAllSeasons) {
+			const auto& sc = seasons->get(sid);
+			for (const auto* m : {&sc.statSwaps, &sc.treeSwaps, &sc.actiSwaps, &sc.furnSwaps, &sc.msttSwaps, &sc.florSwaps})
+				for (const auto& [origId, swapId] : *m) {
+					addBaseDeps(origId);
+					addBaseDeps(swapId);
+				}
+		}
+		if (!seasons->extraBaseEdids.empty()) {
+			f.bosEdids.insert(f.bosEdids.end(), seasons->extraBaseEdids.begin(), seasons->extraBaseEdids.end());
+			std::ranges::sort(f.bosEdids);
+			f.bosEdids.erase(std::ranges::unique(f.bosEdids).begin(), f.bosEdids.end());
+		}
 	}
 
 	f.worlds = sortedPairs(worldsMap);
@@ -944,6 +1010,9 @@ LodForms buildLodForms(const world::WorldModel& model, const BosStats* bos)
 	h.add(f.bosRegions.size());
 	for (uint64_t rk : f.bosRegions)
 		h.add(rk);
+	h.add(f.bosRegionEdids.size());
+	for (uint64_t reh : f.bosRegionEdids)
+		h.add(reh);
 	f.hash = h.h | 1;
 	return f;
 }
@@ -967,6 +1036,7 @@ void saveLodForms(const fs::path& out, const LodForms& f)
 	w.vec(f.lctns);
 	w.vec(f.bosEdids);
 	w.vec(f.bosRegions);
+	w.vec(f.bosRegionEdids);
 	replaceFile(lodFormsPath(out), w.b);
 }
 
@@ -997,6 +1067,7 @@ std::optional<LodForms> loadLodForms(const fs::path& out)
 	f.lctns = r.vec<std::pair<uint64_t, uint32_t>>();
 	f.bosEdids = r.vec<uint64_t>();
 	f.bosRegions = r.vec<uint64_t>();
+	f.bosRegionEdids = r.vec<uint64_t>();
 	if (!r.ok || r.at != bytes->size() || !f.hash)
 		return std::nullopt;
 	return f;

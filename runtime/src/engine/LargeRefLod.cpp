@@ -39,6 +39,7 @@ namespace {
 	}
 
 	LargeRefListener* s_listener = nullptr;
+	bool s_active = false;
 
 	RE::TESWorldSpace* WorldOf(RE::BGSLargeRefData* a_data)
 	{
@@ -105,7 +106,7 @@ namespace {
 		{
 			// 17817 calls 17821 for every cell of the grid each round; cells 17821 would reject
 			// must not reach the listener or have their filtered list edited.
-			if (!CellEnterWouldProcess(a_data, a_x, a_y)) {
+			if (!s_active || !CellEnterWouldProcess(a_data, a_x, a_y)) {
 				func(a_data, a_x, a_y);
 				return;
 			}
@@ -259,6 +260,7 @@ void InstallLargeRefLodFix(LargeRefListener* a_listener)
 	};
 	if (!HookCall<CellEnteredGrid>(REL::ID(17817), 0x99, REL::ID(17821), "large ref LOD fix", kEnterSpec) || !InstallTerrainTick())
 		return;
+	s_active = true;
 	AddTerrainTick(RefreshExpired);
 	logger::info("large ref LOD fix installed");
 	if (!a_listener)
@@ -292,7 +294,10 @@ bool HideCellLargeRefLod(RE::TESWorldSpace* a_world, std::int32_t a_x, std::int3
 	if (it == countdowns.end())
 		return false;
 	// A hide time already past: RefreshExpired runs the node's segment update.
-	it->second = { TickMs() - 1, kUnset };
+	std::uint32_t past = TickMs() - 1;
+	if (past == kUnset)
+		past = kUnset - 1;
+	it->second = { past, kUnset };
 	return true;
 }
 

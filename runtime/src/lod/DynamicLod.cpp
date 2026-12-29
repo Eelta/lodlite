@@ -2,6 +2,8 @@
 
 #include "engine/Frame.h"
 #include "lod/CloneLoader.h"
+#include "lod/Occlusion.h"
+#include "lod/Seasons.h"
 #include "util/GamePath.h"
 #include "util/Profile.h"
 
@@ -11,6 +13,7 @@
 #include <chrono>
 #include <cmath>
 #include <fstream>
+#include <map>
 #include <mutex>
 #include <sstream>
 #include <string>
@@ -38,6 +41,7 @@ namespace lodlite::lod
 			constexpr std::uint32_t kChildWorld = 1u << 4;
 			constexpr std::uint32_t kUseBaseSwaps = 1u << 5;
 			constexpr std::uint32_t kStartsDisabled = 1u << 6;
+			constexpr std::uint32_t kWinterSnow = 1u << 7;
 		}
 
 		using Clock = std::chrono::steady_clock;
@@ -104,13 +108,16 @@ namespace lodlite::lod
 				try {
 					if (k == "benabled")
 						cfg.enabled = (v == "1" || v == "true" || v == "yes");
-					else if (k == "fdistancescale")
-						cfg.distanceScale = std::clamp(std::stof(v), 0.1f, 4.0f);
-					else if (k == "fnightstart")
-						cfg.nightStart = std::clamp(std::stof(v), 0.0f, 24.0f);
-					else if (k == "fnightend")
-						cfg.nightEnd = std::clamp(std::stof(v), 0.0f, 24.0f);
-					else if (k == "imaxactive")
+					else if (k == "fdistancescale") {
+						if (const float f = std::stof(v); std::isfinite(f))
+							cfg.distanceScale = std::clamp(f, 0.1f, 4.0f);
+					} else if (k == "fnightstart") {
+						if (const float f = std::stof(v); std::isfinite(f))
+							cfg.nightStart = std::clamp(f, 0.0f, 24.0f);
+					} else if (k == "fnightend") {
+						if (const float f = std::stof(v); std::isfinite(f))
+							cfg.nightEnd = std::clamp(f, 0.0f, 24.0f);
+					} else if (k == "imaxactive")
 						cfg.maxActive = static_cast<std::size_t>(std::clamp(std::stoi(v), 32, 4096));
 					else if (k == "imaxorderednodes")
 						cfg.maxOrderedNodes = static_cast<std::uint32_t>(std::clamp(std::stoi(v), 32, 400));
@@ -127,6 +134,8 @@ namespace lodlite::lod
 			RE::FormID base = 0;
 			RE::FormID parent = 0;
 			std::uint32_t flags = 0;
+			std::int32_t cellX = 0;
+			std::int32_t cellY = 0;
 			float maxDist = 40960.0f;
 			std::string model;
 			RE::NiTransform at;
@@ -140,15 +149,20 @@ namespace lodlite::lod
 			float maxEntryDist = 0.0f;
 		};
 
-		WorldData readWorld(std::string_view world)
+		WorldData readWorld(std::string_view world, Season season)
 		{
 			WorldData wd;
 			wd.read = true;
-			const std::string path = std::format("Data\\lodlite\\{}.dynamic", world);
+			std::string path = std::format("Data\\lodlite\\{}{}.dynamic", world, SeasonFileSuffix(season));
 			std::ifstream in(lodlite::util::GamePath(path));
+			if (!in && season != Season::kDefault) {
+				path = std::format("Data\\lodlite\\{}.dynamic", world);
+				in.open(lodlite::util::GamePath(path));
+			}
 			std::string line;
 			if (!in || !std::getline(in, line)) {
-				logger::info("dynamic: no list for {}", world);
+				if (season == Season::kDefault)
+					logger::info("dynamic: no list for {}", world);
 				return wd;
 			}
 			if (line.ends_with('\r'))
@@ -200,13 +214,19 @@ namespace lodlite::lod
 				} catch (...) {
 					continue;
 				}
+				if (!std::isfinite(e.maxDist) || e.maxDist <= 0.0f)
+					continue;
+				e.maxDist = std::clamp(e.maxDist, 1.0f, 1000000.0f);
 				e.model = std::move(modelPath);
+				e.cellX = cx;
+				e.cellY = cy;
 				e.id = static_cast<std::uint32_t>(wd.all.size());
 				wd.maxEntryDist = std::max(wd.maxEntryDist, e.maxDist);
 				wd.cells[cellKey(cx, cy)].push_back(e.id);
 				wd.all.push_back(std::move(e));
 			}
-			logger::info("dynamic: {} entries in {} cells listed for {}{}", wd.all.size(), wd.cells.size(), world,
+			logger::info("dynamic: {} entries in {} cells listed for {}{}{}", wd.all.size(), wd.cells.size(), world,
+				season == Season::kDefault ? std::string{} : std::format(" ({})", SeasonSuffix(season)),
 				unresolved ? std::format(" ({} unresolved entries skipped)", unresolved) : "");
 			return wd;
 		}
@@ -252,6 +272,7 @@ namespace lodlite::lod
 
 			void ForceReevaluate()
 			{
+				resetOnSaveLoad_.store(true, std::memory_order_release);
 				forceEval_.store(true, std::memory_order_release);
 			}
 
@@ -271,12 +292,12 @@ namespace lodlite::lod
 				std::uint32_t orderedNodes = 0;
 			};
 
-			const WorldData& DataOf(RE::TESWorldSpace* a_world)
+			const WorldData& DataOf(RE::TESWorldSpace* a_world, Season a_season)
 			{
-				auto& wd = worlds_[a_world];
+				auto& wd = worlds_[{ a_world, a_season }];
 				if (!wd.read) {
 					const char* id = a_world->GetFormEditorID();
-					wd = readWorld(id && *id ? id : std::format("{:08X}", a_world->GetFormID()));
+					wd = readWorld(id && *id ? id : std::format("{:08X}", a_world->GetFormID()), a_season);
 				}
 				return wd;
 			}
@@ -294,7 +315,8 @@ namespace lodlite::lod
 			{
 				auto* tes = RE::TES::GetSingleton();
 				RE::NiNode* objRoot = tes ? tes->objRoot : nullptr;
-				if (!objRoot)
+				// Slots 0 (BSTempNodeManager), 1 (TESWaterSystem), and 2 (persistentCell) must stay intact.
+				if (!objRoot || objRoot->GetChildren().size() < 3)
 					return false;
 				if (!root_) {
 					root_.reset(RE::NiNode::Create(6));
@@ -353,7 +375,7 @@ namespace lodlite::lod
 						logger::warn("dynamic: cannot load meshes\\{} (logged once per model)", a_model);
 					return;
 				}
-				const auto& wd = DataOf(currentWorld_);
+				const auto& wd = DataOf(currentWorld_, currentSeason_);
 				if (a_entryId >= wd.all.size()) {
 					active_.erase(it);
 					return;
@@ -363,7 +385,9 @@ namespace lodlite::lod
 				RE::NiNode* parentRoot = anim ? animRoot_.get() : staticRoot_.get();
 
 				a_res.node->local = parentRoot->world.Invert() * e.at;
-				bool want = ShouldDrawNow(e, lastNight_);
+				std::int32_t eyeX = 0, eyeY = 0;
+				const bool tvdtVis = !CurrentEyeCell(eyeX, eyeY) || IsCellVisible(currentWorld_, eyeX, eyeY, e.cellX, e.cellY, true);
+				bool want = tvdtVis && ShouldDrawNow(e, lastNight_);
 				if (want && a_res.orderedNodes > 0) {
 					const std::uint32_t used = CurrentVisibleOrderedNodes();
 					if (used + a_res.orderedNodes > cfg_.maxOrderedNodes)
@@ -484,12 +508,25 @@ namespace lodlite::lod
 				auto* player = RE::PlayerCharacter::GetSingleton();
 				RE::TESWorldSpace* world = player ? player->GetWorldspace() : nullptr;
 
-				if (world != currentWorld_) {
+				if (resetOnSaveLoad_.exchange(false, std::memory_order_acq_rel)) {
+					ClearActive();
+					lastEval_ = {};
+					lastEyeValid_ = false;
+				}
+
+				const Season liveSeason = CurrentSeason();
+				if (world != currentWorld_ || liveSeason != currentSeason_) {
+					const bool seasonChanged = (world == currentWorld_ && liveSeason != currentSeason_);
 					ClearActive();
 					currentWorld_ = world;
+					currentSeason_ = liveSeason;
 					lastEval_ = {};
-					if (world)
-						logger::info("dynamic: entered worldspace {}", world->GetFormEditorID() ? world->GetFormEditorID() : "(unnamed)");
+					lastEyeValid_ = false;
+					if (seasonChanged)
+						logger::info("dynamic: season changed to {}", SeasonName(liveSeason));
+					else if (world)
+						logger::info("dynamic: entered worldspace {}{}", world->GetFormEditorID() ? world->GetFormEditorID() : "(unnamed)",
+							liveSeason == Season::kDefault ? std::string{} : std::format(" ({})", SeasonSuffix(liveSeason)));
 				}
 				if (!world || !player)
 					return;
@@ -497,17 +534,26 @@ namespace lodlite::lod
 				// Advance animated dynamic LOD every frame (TES::objRoot does not tick NiTimeControllers on its own).
 				TickAnimations();
 
+				std::int32_t eyeX = 0, eyeY = 0;
+				const bool hasEye = CurrentEyeCell(eyeX, eyeY);
+				const bool occActive = OcclusionCullingActive();
+				const bool eyeChanged = (hasEye != lastEyeValid_) || (hasEye && (eyeX != lastEyeX_ || eyeY != lastEyeY_)) || (occActive != lastOccActive_);
+
 				const auto now = Clock::now();
-				const bool forced = forceEval_.exchange(false, std::memory_order_acq_rel);
+				const bool forced = eyeChanged || forceEval_.exchange(false, std::memory_order_acq_rel);
 				if (!forced && (now - lastEval_) < kEvalEvery)
 					return;
 				lastEval_ = now;
+				lastEyeValid_ = hasEye;
+				lastEyeX_ = eyeX;
+				lastEyeY_ = eyeY;
+				lastOccActive_ = occActive;
 				prof::Scope evalScope(prof::Bucket::kDynEval);
 
 				if (!EnsureRoots())
 					return;
 
-				const auto& wd = DataOf(world);
+				const auto& wd = DataOf(world, currentSeason_);
 				if (wd.all.empty())
 					return;
 
@@ -518,8 +564,8 @@ namespace lodlite::lod
 				const auto pos = player->GetPosition();
 				const std::int32_t pcx = static_cast<std::int32_t>(std::floor(pos.x / kCellSize));
 				const std::int32_t pcy = static_cast<std::int32_t>(std::floor(pos.y / kCellSize));
-				const std::int32_t radiusCells = std::clamp(
-					static_cast<std::int32_t>(std::ceil((wd.maxEntryDist * cfg_.distanceScale + kUnloadHysteresis) / kCellSize)) + 1, 1, 24);
+				const double rawRadius = std::ceil((static_cast<double>(wd.maxEntryDist) * static_cast<double>(cfg_.distanceScale) + kUnloadHysteresis) / kCellSize) + 1.0;
+				const std::int32_t radiusCells = static_cast<std::int32_t>(std::clamp(std::isfinite(rawRadius) ? rawRadius : 24.0, 1.0, 24.0));
 
 				// 1. Gather all eligible in-range entries (both active and not yet active) and keep the
 				// top maxActive by (priority tier, distance), with a hysteresis bonus for already-active
@@ -538,6 +584,11 @@ namespace lodlite::lod
 					for (std::int32_t cx = pcx - radiusCells; cx <= pcx + radiusCells; ++cx) {
 						const auto cit = wd.cells.find(cellKey(cx, cy));
 						if (cit == wd.cells.end())
+							continue;
+						// TVDT 3x3 preload gate: skip cells occluded from the player's entire 3x3 cell
+						// neighborhood so hidden entries behind mountain ridges neither load nor steal
+						// maxActive slots, while entries 1 cell from becoming visible preload cleanly.
+						if (hasEye && !IsCellVisible(world, eyeX, eyeY, cx, cy, false))
 							continue;
 						for (std::uint32_t id : cit->second) {
 							const Entry& e = wd.all[id];
@@ -576,6 +627,7 @@ namespace lodlite::lod
 				// 2. Evict active entries that left range, were disabled, or lost priority to closer/higher-tier entries.
 				std::uint32_t wantedOrderedTotal = 0;
 				std::size_t orderedCapped = 0;
+				std::size_t tvdtCulled = 0;
 				struct OrderedCand
 				{
 					ActiveEntry* act;
@@ -593,7 +645,10 @@ namespace lodlite::lod
 					if (it->second.node) {
 						const Entry& e = wd.all[it->first];
 						const bool wasVisible = !it->second.node->GetAppCulled();
-						const bool want = ShouldDrawNow(e, lastNight_);
+						const bool tvdtVis = !hasEye || IsCellVisible(world, eyeX, eyeY, e.cellX, e.cellY, true);
+						if (!tvdtVis)
+							++tvdtCulled;
+						const bool want = tvdtVis && ShouldDrawNow(e, lastNight_);
 						if (want && it->second.orderedNodes > 0) {
 							wantedOrderedTotal += it->second.orderedNodes;
 							const float dx = e.at.translate.x - pos.x;
@@ -636,6 +691,7 @@ namespace lodlite::lod
 					req.base = (e.flags & Flag::kUseBaseSwaps) ? RE::TESForm::LookupByID<RE::TESBoundObject>(e.base) : nullptr;
 					req.applyTextureSwaps = (e.flags & Flag::kUseBaseSwaps) != 0;
 					req.applyDirectionalMaterial = (e.flags & Flag::kUseBaseSwaps) != 0;
+					req.applyWinterSnow = (e.flags & Flag::kWinterSnow) != 0;
 					req.isLive = [this, gen] { return generation_.load(std::memory_order_acquire) == gen; };
 					QueueCloneLoad(std::move(req), [this, gen, id = c.id, modelPath = e.model](CloneResult res) {
 						OnCloneReady(gen, id, modelPath, std::move(res));
@@ -653,8 +709,10 @@ namespace lodlite::lod
 								++animDrawn;
 						}
 					}
-					logger::info("dynamic: {} active ({} visible, {} animated, {} ordered{}, {} seqs), {} total loaded, night={}",
-						active_.size(), drawn, animDrawn, orderedDrawn,
+					logger::info("dynamic: {} active ({} visible{}, {} animated, {} ordered{}, {} seqs), {} total loaded, night={}",
+						active_.size(), drawn,
+						tvdtCulled ? std::format(", {} tvdt-culled", tvdtCulled) : "",
+						animDrawn, orderedDrawn,
 						orderedCapped ? std::format(", {} capped", orderedCapped) : "",
 						sequencesActivated_, loadedTotal_, lastNight_ ? "yes" : "no");
 					lastStats_ = now;
@@ -662,15 +720,20 @@ namespace lodlite::lod
 			}
 
 			Config cfg_;
-			std::unordered_map<RE::TESWorldSpace*, WorldData> worlds_;
+			std::map<std::pair<RE::TESWorldSpace*, Season>, WorldData> worlds_;
 			RE::TESWorldSpace* currentWorld_ = nullptr;
+			Season currentSeason_ = Season::kDefault;
 			std::unordered_map<std::uint32_t, ActiveEntry> active_;
 			std::unordered_set<std::string> unloadable_;
 			RE::NiPointer<RE::NiNode> root_, staticRoot_, animRoot_;
 			std::atomic<std::uint32_t> generation_{ 0 };
 			std::atomic<bool> forceEval_{ false };
+			std::atomic<bool> resetOnSaveLoad_{ false };
 			Clock::time_point lastEval_{};
 			Clock::time_point lastStats_{};
+			std::int32_t lastEyeX_ = 0, lastEyeY_ = 0;
+			bool lastEyeValid_ = false;
+			bool lastOccActive_ = false;
 			std::size_t loadedTotal_ = 0;
 			std::size_t sequencesActivated_ = 0;
 			float animTime_ = 0.0f;

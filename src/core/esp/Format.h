@@ -39,6 +39,10 @@ namespace RecFlag {
 	constexpr uint32_t Light = 0x200;         // TES4
 	constexpr uint32_t Localized = 0x80;      // TES4: FULL and other text fields are string-table ids
 	constexpr uint32_t Deleted = 0x20;
+	constexpr uint32_t StatHeadingMarker = 0x4;    // STAT: kNeverFades / IsHeadingMarker
+	constexpr uint32_t StatSkyObject = 0x20;       // STAT: kIsSkyObject (shares bit with Deleted)
+	constexpr uint32_t StatHasTreeLod = 0x40;      // STAT: kHasTreeLOD
+	constexpr uint32_t StatIsMarker = 0x800000;    // STAT: kIsMarker
 	constexpr uint32_t Persistent = 0x400;    // REFR
 	constexpr uint32_t InitiallyDisabled = 0x800;  // REFR
 	constexpr uint32_t HasDistantLod = 0x8000;     // STAT

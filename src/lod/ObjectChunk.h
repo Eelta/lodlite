@@ -5,6 +5,7 @@
 #include "LodMaterials.h"
 #include "LodModels.h"
 #include "ObjectAtlas.h"
+#include "Seasons.h"
 #include "Nif.h"
 #include "vfs/AssetSource.h"
 #include "world/Model.h"
@@ -283,6 +284,9 @@ struct ChunkRequest {
 	// verified present on disk after texture generation; shapes naming a failed generated path fall
 	// back to their loadable source or are skipped instead of emitting purple geometry.
 	const std::unordered_set<std::string>* generatedTextures = nullptr;
+	// Winter dynamic snow overlay (Seasons of Skyrim SnowSwap): routes eligible unswapped STATs
+	// into objsnow / objsnow-LargeRef shapes. Null outside Winter or when Seasons is off.
+	const WinterSnowContext* winterSnow = nullptr;
 };
 
 // How deep a triangle must be, everywhere, to be clipped. Under the ground: just the gap between
@@ -360,7 +364,7 @@ std::optional<ChunkName> parseChunkFileName(std::string_view fileName);
 // A world's chunk files (any level) in an objects folder (meshes\terrain\<world>\objects), in no
 // particular order; none when the folder is missing.
 std::vector<std::pair<ChunkName, std::filesystem::path>> objectChunkFiles(const std::filesystem::path& dir, std::string_view world);
-std::string chunkFileName(std::string_view world, int level, int x, int y);
+std::string chunkFileName(std::string_view world, int level, int x, int y, SeasonId season = SeasonId::Default);
 // What the engine expects of a written chunk, checked on its parsed structure: root NiNode "obj",
 // BSSubIndexTriShape under BSMultiBoundNode, known names, -LargeRef with its DOLRED data, scale and
 // translation of the chunk, chunkSegmentCount segments covering every triangle in order. One line

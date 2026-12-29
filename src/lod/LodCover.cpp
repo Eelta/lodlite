@@ -36,6 +36,16 @@ Cover CoverIndex::of(const world::BaseObject& base) const
 	return it == byMaterial_.end() ? Cover::None : it->second;
 }
 
+Cover CoverIndex::of(const world::BaseObject& base, uint32_t refId, uint32_t baseId, const WinterSnowContext* winterSnow) const
+{
+	const Cover c = of(base);
+	if (c == Cover::Snow)
+		return c;
+	if (winterSnow && winterSnow->wantsObjectLodSnow(refId, baseId, base))
+		return Cover::Snow;
+	return c;
+}
+
 size_t CoverIndex::count(Cover c) const
 {
 	return static_cast<size_t>(std::ranges::count_if(byMaterial_, [&](auto& kv) { return kv.second == c; }));

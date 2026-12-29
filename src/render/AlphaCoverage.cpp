@@ -88,6 +88,8 @@ namespace {
 
 	float coverage(const Image& img, float ref, float alphaScale, const std::array<XMVECTOR, 256>& alpha, const Kernel& k, bool threaded)
 	{
+		if (img.width < 2 || img.height < 2)
+			return 0.0f;
 		const XMVECTOR scale = XMVectorReplicate(alphaScale);
 		std::array<unsigned, 256> uniform{};
 		for (int i = 0; i < 256; ++i)
@@ -174,9 +176,12 @@ void scaleAlphaForCoverage(const Image* levels, size_t count, float alphaRef, co
 	// Neighbours share edges at every level (x >> l), so no pixel is scaled twice.
 	auto part = [&](const CoverageRegion& r, size_t l) {
 		Image img = levels[l];
-		const size_t x0 = r.x >> l, y0 = r.y >> l;
-		img.width = std::min<size_t>((r.x + r.width) >> l, levels[l].width) - x0;
-		img.height = std::min<size_t>((r.y + r.height) >> l, levels[l].height) - y0;
+		const size_t x0 = std::min<size_t>(r.x >> l, levels[l].width);
+		const size_t y0 = std::min<size_t>(r.y >> l, levels[l].height);
+		const size_t x1 = std::min<size_t>((r.x + r.width) >> l, levels[l].width);
+		const size_t y1 = std::min<size_t>((r.y + r.height) >> l, levels[l].height);
+		img.width = x1 > x0 ? x1 - x0 : 0;
+		img.height = y1 > y0 ? y1 - y0 : 0;
 		img.pixels += y0 * img.rowPitch + x0 * 4;
 		return img;
 	};

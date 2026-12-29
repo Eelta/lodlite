@@ -142,8 +142,22 @@ void saveDds(const Image& img, const std::filesystem::path& path, const DdsOptio
 {
 	const DirectX::ScratchImage s = prepareDds(img, options, gpu);
 	const auto lp = winLongPath(path);
-	std::filesystem::create_directories(lp.parent_path());
-	check(DirectX::SaveToDDSFile(s.GetImages(), s.GetImageCount(), s.GetMetadata(), DirectX::DDS_FLAGS_NONE, lp.c_str()), "SaveToDDSFile");
+	if (lp.has_parent_path())
+		std::filesystem::create_directories(lp.parent_path());
+	std::filesystem::path tmp = lp;
+	tmp += ".tmp";
+	std::error_code ec;
+	try {
+		check(DirectX::SaveToDDSFile(s.GetImages(), s.GetImageCount(), s.GetMetadata(), DirectX::DDS_FLAGS_NONE, tmp.c_str()), "SaveToDDSFile");
+		std::filesystem::rename(tmp, lp, ec);
+		if (!ec)
+			return;
+	} catch (...) {
+		std::filesystem::remove(tmp, ec);
+		throw;
+	}
+	std::filesystem::remove(tmp, ec);
+	throw std::runtime_error("cannot write " + pathU8(path) + " (" + ec.message() + ")");
 }
 
 std::vector<uint8_t> encodeDds(const Image& img, const DdsOptions& options, Gpu* gpu)
@@ -170,6 +184,8 @@ std::optional<Image> loadDds(const std::vector<uint8_t>& bytes, uint32_t atLeast
 				break;
 			}
 	const DirectX::Image* top = img.GetImage(level, 0, 0);
+	if (!top)
+		return std::nullopt;
 	if (IsCompressed(meta.format)) {
 		if (FAILED(Decompress(*top, DXGI_FORMAT_R8G8B8A8_UNORM, rgba)))
 			return std::nullopt;
@@ -200,6 +216,8 @@ std::optional<LinearImage> loadDdsLinear(const std::vector<uint8_t>& bytes, uint
 				break;
 			}
 	const DirectX::Image* top = img.GetImage(level, 0, 0);
+	if (!top)
+		return std::nullopt;
 	constexpr DXGI_FORMAT kFloat = DXGI_FORMAT_R32G32B32A32_FLOAT;
 	if (IsCompressed(meta.format)) {
 		if (FAILED(Decompress(*top, kFloat, rgba)))

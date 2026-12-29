@@ -19,11 +19,15 @@ namespace {
 		const std::vector<uint32_t>& order, float scale, std::vector<Vector3>& verts, std::vector<Triangle>& tris, Bounds& box)
 	{
 		checkShapeSize(std::string("terrain LOD ") + what, positions.size(), triangles.size());
+		const float s = safeDivScale(scale);
 		for (const auto& p : positions) {
-			verts.emplace_back(p[0] / scale, p[1] / scale, p[2] / scale);
-			box.add(p[0], p[1], p[2]);
+			const float hx = clampHalf(p[0] / s), hy = clampHalf(p[1] / s), hz = clampHalf(p[2] / s);
+			verts.emplace_back(hx, hy, hz);
+			box.add(hx * s, hy * s, hz * s);
 		}
 		for (uint32_t t : order) {
+			if (t >= triangles.size())
+				continue;
 			const auto& v = triangles[t];
 			tris.emplace_back(static_cast<uint16_t>(v[0]), static_cast<uint16_t>(v[1]), static_cast<uint16_t>(v[2]));
 		}
@@ -90,9 +94,12 @@ std::vector<uint8_t> writeTerrainLod(const TerrainLod& tile)
 		std::vector<Vector3> wv;
 		std::vector<Triangle> wt;
 		std::unique_ptr<BSTriShape> shape;
-		if (!w.segments.empty()) {
+		if (!w.segments.empty() && w.segments.size() == w.triangles.size()) {
+			const uint32_t maxSeg = *std::max_element(w.segments.begin(), w.segments.end());
+			if (maxSeg >= 1024u * 1024u)
+				throw std::length_error("terrain LOD water segment index out of range");
 			// Segments up to the highest cell used, as xLODGen writes them.
-			std::vector<BSGeometrySegmentData> segs(*std::max_element(w.segments.begin(), w.segments.end()) + 1);
+			std::vector<BSGeometrySegmentData> segs(size_t(maxSeg) + 1);
 			shapeData("water", w.positions, w.triangles, segmentOrder(w.segments, segs), tile.scale, wv, wt, waterBox);
 			auto sits = std::make_unique<BSSubIndexTriShape>();
 			populateTriShape(*sits, wv, wt, nullptr, nullptr);

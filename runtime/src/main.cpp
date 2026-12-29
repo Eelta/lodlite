@@ -8,6 +8,7 @@
 #include "lod/DynamicLod.h"
 #include "lod/MidRing.h"
 #include "lod/Occlusion.h"
+#include "lod/Seasons.h"
 #include "lod/StandIns.h"
 #include "util/GamePath.h"
 #include "util/Profile.h"
@@ -148,10 +149,13 @@ SKSEPluginLoad(const SKSE::LoadInterface* a_skse)
 		readIniDouble("Debug", "fSpikeThresholdMs", 25.0));
 	const bool midRingEnabled = readIniBool("MidRing", "bEnabled", true);
 	const bool occlusionEnabled = readIniBool("Occlusion", "bEnabled", true);
+	const bool occlusionCullClones = readIniBool("Occlusion", "bCullClones", true);
 	static bool s_standInsEnabled = true;
 	s_standInsEnabled = readIniBool("StandIns", "bEnabled", true);
+	static bool s_seasonsEnabled = true;
+	s_seasonsEnabled = readIniBool("Seasons", "bEnabled", true);
 	if (occlusionEnabled)
-		lodlite::lod::InstallOcclusion();
+		lodlite::lod::InstallOcclusion(occlusionCullClones);
 	else
 		logger::info("occlusion: disabled via lodlite.ini");
 	if (!lodlite::engine::InstallFrameHook()) {
@@ -164,6 +168,7 @@ SKSEPluginLoad(const SKSE::LoadInterface* a_skse)
 	lodlite::engine::InstallLargeRefLodFix(midRingEnabled ? lodlite::lod::MidRingListener() : nullptr);
 	SKSE::GetMessagingInterface()->RegisterListener([](SKSE::MessagingInterface::Message* a_msg) {
 		if (a_msg->type == SKSE::MessagingInterface::kDataLoaded) {
+			lodlite::lod::InitSeasons(s_seasonsEnabled);
 			if (s_standInsEnabled)
 				lodlite::lod::InstallStandIns();
 			else

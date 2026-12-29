@@ -146,7 +146,7 @@ std::optional<std::vector<uint8_t>> Mo2Assets::read(std::string_view dataPath) c
 {
 	const std::string n = normalizePath(dataPath);
 	if (const auto c = looseCopies(n); !c.empty()) {
-		return readFile(fullPath(c.front()));
+		return readBytes(fullPath(c.front()));
 	}
 	if (auto* a = archiveOwner(n))
 		return a->read(n);
@@ -304,14 +304,20 @@ uint64_t Mo2Assets::lodDiscoveryFingerprint() const
 	auto isDiscoveryTex = [](const std::string& p) {
 		if (!p.starts_with("textures\\") || p.starts_with("textures\\lodlite\\") || p.starts_with("textures\\terrain\\"))
 			return false;
-		return p.ends_with(".dds") && (p.starts_with("textures\\lod\\") || p.ends_with("noalpha.dds"));
+		if (!p.ends_with(".dds"))
+			return false;
+		if (p.starts_with("textures\\lod\\") || p.ends_with("noalpha.dds"))
+			return true;
+		const size_t slash = p.find_last_of('\\');
+		const std::string_view name = slash == std::string_view::npos ? std::string_view(p) : std::string_view(p).substr(slash + 1);
+		return name.find("_lod") != std::string_view::npos || name.ends_with("lod.dds") || name.ends_with("lod_n.dds");
 	};
 	auto isDiscoveryLodSettings = [](const std::string& p) {
 		return p.starts_with("lodsettings\\") && p.ends_with(".lod");
 	};
 
 	Fnv h;
-	h.add(uint64_t{3});  // discovery filter version (3: order-invariant winning BSA stamp per discovery path; 2: filter BSAs by discovery predicate)
+	h.add(uint64_t{4});  // discovery filter version (4: include *_lod*.dds outside textures\lod\; 3: order-invariant winning BSA stamp per discovery path)
 	auto hashRange = [&](std::string_view prefix, auto&& keep) {
 		const std::string p = folderPrefix(prefix);
 		h.str(p);

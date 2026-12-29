@@ -234,14 +234,20 @@ std::optional<TerrainTextures> bakeTerrainTextures(const TerrainBakeInputs& in, 
 	};
 	std::vector<Installed> installed(cells.size());
 	std::vector<std::array<QuadrantMaterials, 4>> quadrants(cells.size());
+	const auto mapLtex = [&](uint32_t id) -> uint32_t {
+		if (!id || !in.ltexSwaps || in.ltexSwaps->empty())
+			return id;
+		const auto it = in.ltexSwaps->find(id);
+		return it == in.ltexSwaps->end() ? id : it->second;
+	};
 	for (int cy = 0; cy < level; ++cy)
 		for (int cx = 0; cx < level; ++cx) {
 			const size_t i = size_t(cy) * size_t(level) + size_t(cx);
 			if (const auto* cell = cells[i]) {
 				for (size_t q = 0; q < 4; ++q) {
-					quadrants[i][q].base = material(cell->quadrants[q].base);
+					quadrants[i][q].base = material(mapLtex(cell->quadrants[q].base));
 					for (const auto& layer : cell->quadrants[q].alpha)
-						quadrants[i][q].alpha.push_back(material(layer.texture));
+						quadrants[i][q].alpha.push_back(material(mapLtex(layer.texture)));
 				}
 				continue;
 			}
@@ -249,6 +255,12 @@ std::optional<TerrainTextures> bakeTerrainTextures(const TerrainBakeInputs& in, 
 			for (int l = in.tree.minLevel; l <= in.tree.maxLevel; l *= 2) {
 				const auto t = in.tree.chunkOf({x0 + cx, y0 + cy}, l);
 				const float fp = footprint / (float(l) * kCell);
+				if (in.season != SeasonId::Default) {
+					if (auto tex = in.textures.level(terrainTexturePath(in.world, l, t[0], t[1], false, in.season), true, fp)) {
+						installed[i] = {std::move(tex), in.textures.level(terrainTexturePath(in.world, l, t[0], t[1], true, in.season), false, fp), l, t[0], t[1]};
+						break;
+					}
+				}
 				if (auto tex = in.textures.level(terrainTexturePath(in.world, l, t[0], t[1]), true, fp)) {
 					installed[i] = {std::move(tex), in.textures.level(terrainTexturePath(in.world, l, t[0], t[1], true), false, fp), l, t[0], t[1]};
 					break;

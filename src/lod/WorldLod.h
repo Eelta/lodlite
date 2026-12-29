@@ -6,6 +6,7 @@
 // game start; the CLI runs it offline against an MO2 instance.
 #include "AutoLod.h"
 #include "DynamicLod.h"
+#include "LodCover.h"
 #include "LodMaterials.h"
 #include "LodModels.h"
 #include "LodSettings.h"
@@ -13,6 +14,7 @@
 #include "OcclusionFile.h"
 #include "PbrPatcher.h"
 #include "ObjectChunk.h"
+#include "Seasons.h"
 #include "TreeBillboards.h"
 #include "TreeImpostors.h"
 #include "vfs/TrackingAssetSource.h"
@@ -20,7 +22,10 @@
 #include <filesystem>
 #include <functional>
 #include <map>
+#include <mutex>
 #include <optional>
+#include <tuple>
+#include <unordered_map>
 
 namespace lodlite::render {
 class Gpu;
@@ -42,6 +47,22 @@ struct WorldLodConfig {
 	bool lodPickFit = true;  // LodModelIndex::build(pickByFit): in the shared key, so a switch re-checks every chunk
 };
 
+// Per-world caches reused across Default and seasonal passes (WIN/SPR/SUM/AUT) of the same
+// worldspace. All entries are season-invariant functions of the world's TrackingAssetSource.
+struct WorldSeasonShare {
+	FullModelMaterials materials;
+	MeshCache meshes;
+	CoverIndex covers;
+	std::mutex stampMutex;
+	std::unordered_map<std::string, uint64_t> stamps;
+	std::unordered_map<std::string, uint64_t> dressInputs;
+	std::map<std::tuple<std::string, std::string, uint64_t>, uint64_t> opaqueTilingKeys;
+
+	WorldSeasonShare(const world::WorldModel& model, const vfs::AssetSource& assets,
+		const TexGenRules* texGen, const PbrPatcher* pbr, const AutoLodConfig* autoLod) :
+		materials(assets, texGen, pbr), meshes(assets, &materials, autoLod), covers(model, meshes) {}
+};
+
 struct WorldLodInputs {
 	const world::WorldModel* model = nullptr;
 	uint32_t worldId = 0;
@@ -57,11 +78,18 @@ struct WorldLodInputs {
 	std::optional<PbrLodTone> pbrTone;        // pre-detected CS PBR tone (avoids tracking SettingsUser.json in world deps)
 	const DynamicModelIndex* dynamicModels = nullptr;  // dynamic / animated / night-glow LOD index (null: disabled)
 	LodSettings settings;                     // chunk grid origin and extent (LODSettings\\<world>.lod; default: cell 0,0, unbounded)
+	SeasonId season = SeasonId::Default;      // Default or WIN/SPR/SUM/AUT
+	const WinterSnowContext* winterSnow = nullptr;     // Winter dynamic snow shader overlay (null outside Winter)
+	std::vector<SeasonId> activeSeasons;               // active seasons for this world (so ObjectAtlas preserves sibling slots)
+	const std::map<std::string, float>* defaultTreeScale = nullptr;  // Default pass treeScale: if identical, reuse Default's tree atlas
+	bool buildOcclusion = true;                        // TVDT occlusion is season-invariant: built only on Default pass
+	WorldSeasonShare* seasonShare = nullptr;           // optional shared per-world caches reused across seasons
 };
 
 struct LevelStats {
 	size_t chunks = 0;     // chunks with candidate refs
 	size_t built = 0;      // inputs changed (or first build): written
+	size_t copied = 0;     // seasonal chunks identical to Default: fast-copied
 	size_t unchanged = 0;  // same inputs as the last build: skipped
 	size_t empty = 0;      // nothing to draw: no file
 	size_t removed = 0;    // files of chunks that no longer exist or became empty
@@ -90,18 +118,19 @@ struct WorldLodStats {
 	TilingLodTextureStats tilingTextures;         // mip-sliced <= 512px tiling LOD textures (LodMaterials)
 	TilingLodTextureStats opaqueTilingTextures;   // alpha=255 <= 512px copies of low-alpha opaque tiling diffuses (LodMaterials)
 	ObjectAtlasStats objectAtlas;                 // object LOD atlas (ObjectAtlas)
+	std::map<std::string, float> treeScale;       // tree model -> max scale (for seasonal tree-atlas reuse check)
 	unsigned threads = 0;
 	double collectSeconds = 0, treeSeconds = 0, chunkSeconds = 0, textureSeconds = 0, atlasSeconds = 0, totalSeconds = 0;
 };
 
 // Data-relative locations of the outputs.
-std::string objectChunkPath(std::string_view worldEditorId, int level, int x, int y);
-std::string treeAtlasPath(std::string_view worldEditorId, uint32_t page = 0);
-std::string manifestPath(std::string_view worldEditorId);
-// meshes\terrain\<world>\trees\<World>.lst: the engine's tree-LOD type list (.btt tree LOD).
+std::string objectChunkPath(std::string_view worldEditorId, int level, int x, int y, SeasonId season = SeasonId::Default);
+std::string treeAtlasPath(std::string_view worldEditorId, uint32_t page = 0, SeasonId season = SeasonId::Default);
+std::string manifestPath(std::string_view worldEditorId, SeasonId season = SeasonId::Default);
+// meshes\terrain\<world>\trees\<World>[.<SUF>].lst: the engine's tree-LOD type list (.btt tree LOD).
 // Tree LOD lives in the object chunks, so buildWorldLod writes an empty list (count 0)
 // to switch the vanilla tree LOD off.
-std::string treeListPath(std::string_view worldEditorId);
+std::string treeListPath(std::string_view worldEditorId, SeasonId season = SeasonId::Default);
 
 WorldLodStats buildWorldLod(const WorldLodInputs& in, const WorldLodConfig& cfg, const std::function<void(const std::string&)>& log = {});
 
@@ -122,6 +151,7 @@ struct WorldLodChoices {
 	std::optional<uint64_t> bosKey;             // precomputed content-hashed BOS key (nullopt: compute on demand)
 	std::optional<uint64_t> pluginsKey;         // precomputed LOD-relevant plugin key (nullopt: raw plugin stamps)
 	bool terrainOnly = false;                   // only terrain keys/rebuild checks; included in options only when true
+	std::optional<uint64_t> seasonsKey;         // precomputed content-hashed Seasons key (nullopt: 0)
 };
 // The plugins (name and stamp, load order; generated LOD plugins left out), LOD discovery
 // assets (archives, dyndolod\, lodsettings\, loose LOD NIFs/DDSs), BOS content hash, config
@@ -138,6 +168,7 @@ struct WorldLodKeyParts {
 	uint64_t bos = 0;
 	uint64_t terrain = 0;
 	uint64_t options = 0;
+	uint64_t seasons = 0;
 };
 WorldLodKeyParts worldLodSharedKeyParts(const vfs::AssetSource& assets, const std::vector<std::string>& plugins, const WorldLodConfig& cfg, const WorldLodChoices& choices);
 uint64_t worldLodSharedKey(const WorldLodKeyParts& parts);
@@ -154,6 +185,7 @@ struct WorldRebuildCheck {
 	const PbrPatcher* pbr = nullptr;
 	const std::vector<std::string>* bosChanged = nullptr;
 	const std::vector<std::string>* pluginsChanged = nullptr;
+	const std::vector<std::string>* seasonsChanged = nullptr;
 	const std::string* sharedOutputsReason = nullptr;  // non-null: prechecked via sharedOutputsMissingReason()
 	bool terrainOnly = false;  // complete = terrainLodPresent only; no object outputs are expected
 };
@@ -164,20 +196,23 @@ std::string worldLodRebuildReason(const std::filesystem::path& out, std::string_
 // The last complete build had this key and its outputs are in place: chunk files, atlas, PBR
 // and stitched texture copies.
 bool worldLodCurrent(const std::filesystem::path& out, std::string_view worldEditorId, uint64_t key, LargeRefMode largeRefs);
-void markWorldLodCurrent(const std::filesystem::path& out, std::string_view worldEditorId, uint64_t key, const WorldLodKeyParts* parts = nullptr);
+void markWorldLodCurrent(const std::filesystem::path& out, std::string_view worldEditorId, uint64_t key, const WorldLodKeyParts* parts = nullptr,
+	const std::vector<SeasonId>* activeSeasons = nullptr);
 void writeWorldLodDeps(const std::filesystem::path& out, std::string_view worldEditorId, const std::vector<vfs::AssetDep>& deps, bool mergeExisting = false,
-	const PbrPatcher* pbr = nullptr);
+	const PbrPatcher* pbr = nullptr, const vfs::AssetSource* assets = nullptr);
 std::string inputsPath(std::string_view worldEditorId);  // lodlite\<world>.inputs
 std::string depsPath(std::string_view worldEditorId);    // lodlite\<world>.deps
 
 // Deletes a world's object/tree outputs (chunks, tree list, atlas pages, stand-ins, ring/dynamic/
 // occlusion lists and their caches), keeping its terrain LOD and terrain keys. Used when switching
-// a world to terrain-only mode and by removeWorldLod.
+// a world to terrain-only mode and by removeWorldLod. Seasonal outputs are removed as well.
 size_t removeObjectLod(const std::filesystem::path& out, std::string_view worldEditorId);
 
-// Deletes every output of a world (object LOD plus terrain LOD): for a world that no longer gets
-// its LOD from lodlite.
-// Returns the number of files deleted.
+// Deletes every output of one seasonal pass (WIN/SPR/SUM/AUT) of a world. Returns files deleted.
+size_t removeSeasonWorldLod(const std::filesystem::path& out, std::string_view worldEditorId, SeasonId season);
+// Deletes every output of a world (chunks, tree list, atlas pages, ring and stand-in lists,
+// manifest, plus all seasonal outputs and terrain LOD): for a world that no longer gets its LOD
+// from lodlite. Returns the number of files deleted.
 size_t removeWorldLod(const std::filesystem::path& out, std::string_view worldEditorId);
 
 // Deletes the generated textures (PBR albedo copies, stitched TexGen textures) no chunk of any

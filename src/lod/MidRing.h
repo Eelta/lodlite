@@ -12,6 +12,7 @@
 // model edits apply.
 #include "LargeRefMode.h"
 #include "ObjectChunk.h"
+#include "Seasons.h"
 #include "world/Model.h"
 
 #include <cstdint>
@@ -33,8 +34,13 @@ const std::unordered_set<uint32_t>& largeRefSet(LargeRefMode mode, const world::
 // kRingListHeader, then one line per ref, sorted by cell and FormKey, tab-separated:
 // ref plugin, ref local ID (hex), base plugin, base local ID (hex), cell x, cell y, then
 // "px py pz m00 m01 m02 m10 m11 m12 m20 m21 m22 scale" (world = m * (scale * v) + p, m row-major).
-std::string ringListPath(std::string_view worldEditorId);
-inline constexpr std::string_view kRingListHeader = "lodlite ring 1";  // runtime/src/lod/MidRing.cpp checks it
+std::string ringListPath(std::string_view worldEditorId, SeasonId season = SeasonId::Default);
+inline constexpr std::string_view kRingListHeader = "lodlite ring 1";    // runtime/src/lod/MidRing.cpp checks it
+inline constexpr std::string_view kRingListHeaderV2 = "lodlite ring 2";  // adds trailing uint32 flags column (RingFlag)
+
+namespace RingFlag {
+	inline constexpr uint32_t WinterSnow = 1u << 0;  // apply single-pass winter snow shader (Seasons of Skyrim)
+}
 
 struct RingList {
 	size_t refs = 0, cells = 0;
@@ -42,10 +48,11 @@ struct RingList {
 	bool written = false;  // false: the file on disk already had these lines
 };
 RingList writeRingList(const std::filesystem::path& out, const world::WorldModel& model, const world::Worldspace& world,
-	const std::unordered_set<uint32_t>& refs, const RotationConvention& rotation);
+	const std::unordered_set<uint32_t>& refs, const RotationConvention& rotation,
+	SeasonId season = SeasonId::Default, const WinterSnowContext* winterSnow = nullptr);
 // Engine mode: no list. True when one was there.
-bool removeRingList(const std::filesystem::path& out, std::string_view worldEditorId);
+bool removeRingList(const std::filesystem::path& out, std::string_view worldEditorId, SeasonId season = SeasonId::Default);
 // The whole-build check: the list is there exactly in ring mode.
-bool ringListCurrent(const std::filesystem::path& out, std::string_view worldEditorId, LargeRefMode mode);
+bool ringListCurrent(const std::filesystem::path& out, std::string_view worldEditorId, LargeRefMode mode, SeasonId season = SeasonId::Default);
 
 }

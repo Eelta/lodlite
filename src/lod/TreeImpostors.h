@@ -71,6 +71,11 @@ struct TreeImpostor {
 	{
 		return d == TreeDetail::Near ? std::pair<size_t, size_t>{0, nearCount} : std::pair<size_t, size_t>{nearCount, cards.size()};
 	}
+	// False after TreeImpostorCache::releaseImages() drops card pixel buffers (geometry/metadata remain valid).
+	bool imagesLoaded() const
+	{
+		return cards.empty() || (!cards.front().image.color.rgba.empty() && !cards.front().image.normal.rgba.empty());
+	}
 };
 
 // Fills cards, nearCount, bottom and top. No cards when the model draws nothing.
@@ -88,6 +93,10 @@ public:
 	// Lookup only, for impostors get() already produced; safe from several threads while no
 	// get() runs.
 	const TreeImpostor* find(const std::string& model) const;
+	// Drops card RGBA buffers (for entries backed by the on-disk .bin cache) and clears the
+	// ViewBaker GPU texture cache. Metadata/geometry remain valid for find() and TreeBillboards;
+	// a later get() for another world reloads card pixels from disk on demand. Call from one thread.
+	void releaseImages();
 
 	struct Stats {
 		size_t baked = 0, loaded = 0, failed = 0;

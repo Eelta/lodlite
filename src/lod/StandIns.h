@@ -9,6 +9,7 @@
 // stands in for is hidden, and is rebuilt with the chunk. The cells that have one are listed in
 // lodlite\<world>.standins.
 #include "ObjectChunk.h"
+#include "Seasons.h"
 #include "world/Model.h"
 
 #include <filesystem>
@@ -45,21 +46,23 @@ std::vector<nif::LodShape> childWorldGeometry(const std::vector<nif::LodShape>& 
 // The chunk's child-world trees (for billboards).
 std::vector<TreeInstance> childWorldTrees(const ChunkStats& stats, const world::Worldspace* parent, const ParentLodStandIns& parentStandIns);
 
-// Data-relative model path of a cell's stand-in, and the folder of a world's.
-std::string standInModelPath(std::string_view worldEditorId, int cellX, int cellY);
-std::string standInFolder(std::string_view worldEditorId);
+// Data-relative model path of a cell's stand-in, and the folder of a world's (per season).
+std::string standInModelPath(std::string_view worldEditorId, int cellX, int cellY, SeasonId season = SeasonId::Default);
+std::string standInFolder(std::string_view worldEditorId, SeasonId season = SeasonId::Default);
 // Cell centre at height 0: the model's origin and the ref's position.
 std::array<float, 3> standInOrigin(int cellX, int cellY);
 
 // Replaces the stand-ins of the 4x4 cells of a level-4 chunk with these shapes (split by
 // segment); cells left without geometry lose their file. Returns the cells written.
 size_t writeStandInModels(const std::filesystem::path& out, std::string_view worldEditorId, int chunkX, int chunkY,
-	const std::vector<nif::LodShape>& shapes);
-void removeStandInModels(const std::filesystem::path& out, std::string_view worldEditorId, int chunkX, int chunkY);
+	const std::vector<nif::LodShape>& shapes, SeasonId season = SeasonId::Default);
+// Copies unchanged level-4 chunk stand-in models from Default to a seasonal folder.
+size_t copyStandInModelsFromDefault(const std::filesystem::path& out, std::string_view worldEditorId, int chunkX, int chunkY, SeasonId season);
+void removeStandInModels(const std::filesystem::path& out, std::string_view worldEditorId, int chunkX, int chunkY, SeasonId season = SeasonId::Default);
 
 // Data-relative path of a world's stand-in list, which the SKSE plugin reads: the first line is
 // kStandInListHeader, then one "x y" line per cell with a model on disk, sorted.
-std::string standInListPath(std::string_view worldEditorId);
+std::string standInListPath(std::string_view worldEditorId, SeasonId season = SeasonId::Default);
 inline constexpr std::string_view kStandInListHeader = "lodlite standins 1";  // runtime/src/lod/StandIns.cpp checks it
 
 struct StandInList {
@@ -67,9 +70,9 @@ struct StandInList {
 	bool written = false;  // false: the list on disk already had these lines
 };
 // Lists the stand-in models on disk; a world without any gets no list.
-StandInList writeStandInList(const std::filesystem::path& out, std::string_view worldEditorId);
+StandInList writeStandInList(const std::filesystem::path& out, std::string_view worldEditorId, SeasonId season = SeasonId::Default);
 // The list is there whenever models are (the whole-build check).
-bool standInListCurrent(const std::filesystem::path& out, std::string_view worldEditorId);
+bool standInListCurrent(const std::filesystem::path& out, std::string_view worldEditorId, SeasonId season = SeasonId::Default);
 // Deletes lodlite.esp and lodlite\standins.ids: builds before 2026-11-18 placed the stand-ins
 // with a plugin. True when the plugin was there.
 bool removeStandInPlugin(const std::filesystem::path& out);

@@ -216,61 +216,67 @@ std::vector<BakedView> ViewBaker::bakeParts(const std::vector<nif::Mesh>& meshes
 		check(g.device->CreateTexture2D(&zd, nullptr, &zt), "CreateTexture2D (depth)");
 		check(g.device->CreateDepthStencilView(zt.Get(), nullptr, &dsv), "CreateDepthStencilView");
 
-		const float zero[4]{}, far4[4]{rc.zFar, 0, 0, 0};
-		ctx->ClearRenderTargetView(color.rtv.Get(), zero);
-		ctx->ClearRenderTargetView(normal.rtv.Get(), zero);
-		ctx->ClearRenderTargetView(depth.rtv.Get(), far4);
-		ctx->ClearDepthStencilView(dsv.Get(), D3D11_CLEAR_DEPTH, 1.0f, 0);
-		ID3D11RenderTargetView* rtvs[] = {color.rtv.Get(), normal.rtv.Get(), depth.rtv.Get()};
-		ctx->OMSetRenderTargets(3, rtvs, dsv.Get());
-		ctx->OMSetDepthStencilState(s_->depthState.Get(), 0);
-		const D3D11_VIEWPORT vp{0, 0, float(W), float(H), 0, 1};
-		ctx->RSSetViewports(1, &vp);
-		ctx->RSSetState(s_->raster.Get());
-		ctx->IASetInputLayout(s_->layout.Get());
-		ctx->IASetPrimitiveTopology(D3D11_PRIMITIVE_TOPOLOGY_TRIANGLELIST);
-		ctx->VSSetShader(s_->vs.Get(), nullptr, 0);
-		ctx->PSSetShader(s_->bakePs.Get(), nullptr, 0);
-		ID3D11Buffer* cbs[] = {s_->viewCb.Get(), s_->matCb.Get()};
-		ctx->VSSetConstantBuffers(0, 2, cbs);
-		ctx->PSSetConstantBuffers(0, 2, cbs);
-		ctx->PSSetSamplers(0, 1, s_->sampler.GetAddressOf());
+		std::vector<uint8_t> c8;
+		std::vector<uint16_t> n16;
+		std::vector<float> z32;
+		{
+			std::lock_guard lock(g.contextMutex);
+			const float zero[4]{}, far4[4]{rc.zFar, 0, 0, 0};
+			ctx->ClearRenderTargetView(color.rtv.Get(), zero);
+			ctx->ClearRenderTargetView(normal.rtv.Get(), zero);
+			ctx->ClearRenderTargetView(depth.rtv.Get(), far4);
+			ctx->ClearDepthStencilView(dsv.Get(), D3D11_CLEAR_DEPTH, 1.0f, 0);
+			ID3D11RenderTargetView* rtvs[] = {color.rtv.Get(), normal.rtv.Get(), depth.rtv.Get()};
+			ctx->OMSetRenderTargets(3, rtvs, dsv.Get());
+			ctx->OMSetDepthStencilState(s_->depthState.Get(), 0);
+			const D3D11_VIEWPORT vp{0, 0, float(W), float(H), 0, 1};
+			ctx->RSSetViewports(1, &vp);
+			ctx->RSSetState(s_->raster.Get());
+			ctx->IASetInputLayout(s_->layout.Get());
+			ctx->IASetPrimitiveTopology(D3D11_PRIMITIVE_TOPOLOGY_TRIANGLELIST);
+			ctx->VSSetShader(s_->vs.Get(), nullptr, 0);
+			ctx->PSSetShader(s_->bakePs.Get(), nullptr, 0);
+			ID3D11Buffer* cbs[] = {s_->viewCb.Get(), s_->matCb.Get()};
+			ctx->VSSetConstantBuffers(0, 2, cbs);
+			ctx->PSSetConstantBuffers(0, 2, cbs);
+			ctx->PSSetSamplers(0, 1, s_->sampler.GetAddressOf());
 
-		const Vec3 r = v.right();
-		ViewCB vc{{r[0], r[1], r[2], 0}, {v.up[0], v.up[1], v.up[2], 0}, {v.dir[0], v.dir[1], v.dir[2], 0},
-			{rc.left, rc.right, rc.bottom, rc.top}, {rc.zNear, rc.zFar, 0, 0},
-			{crown.lo[0], crown.lo[1], crown.lo[2], 0}, {crown.hi[0], crown.hi[1], crown.hi[2], 0},
-			{crown.centre[0], crown.centre[1], crown.centre[2], 0}, {crown.radius[0], crown.radius[1], crown.radius[2], 0}};
-		std::ranges::copy(crown.reach, vc.crownReach);
-		ctx->UpdateSubresource(s_->viewCb.Get(), 0, nullptr, &vc, 0, 0);
-		for (auto& d : draws) {
-			ID3D11Buffer* ib = d.ib.Get();
-			UINT indices = d.indices;
-			ComPtr<ID3D11Buffer> partIb;
-			if (!part.triangles.empty()) {
-				if (d.mesh >= part.triangles.size() || part.triangles[d.mesh].empty())
-					continue;
-				std::vector<std::array<uint32_t, 3>> tris;
-				tris.reserve(part.triangles[d.mesh].size());
-				for (uint32_t t : part.triangles[d.mesh])
-					tris.push_back(meshes[d.mesh].triangles[t]);
-				partIb = s_->indexBuffer(tris.data(), tris.size());
-				ib = partIb.Get();
-				indices = static_cast<UINT>(tris.size() * 3);
+			const Vec3 r = v.right();
+			ViewCB vc{{r[0], r[1], r[2], 0}, {v.up[0], v.up[1], v.up[2], 0}, {v.dir[0], v.dir[1], v.dir[2], 0},
+				{rc.left, rc.right, rc.bottom, rc.top}, {rc.zNear, rc.zFar, 0, 0},
+				{crown.lo[0], crown.lo[1], crown.lo[2], 0}, {crown.hi[0], crown.hi[1], crown.hi[2], 0},
+				{crown.centre[0], crown.centre[1], crown.centre[2], 0}, {crown.radius[0], crown.radius[1], crown.radius[2], 0}};
+			std::ranges::copy(crown.reach, vc.crownReach);
+			ctx->UpdateSubresource(s_->viewCb.Get(), 0, nullptr, &vc, 0, 0);
+			for (auto& d : draws) {
+				ID3D11Buffer* ib = d.ib.Get();
+				UINT indices = d.indices;
+				ComPtr<ID3D11Buffer> partIb;
+				if (!part.triangles.empty()) {
+					if (d.mesh >= part.triangles.size() || part.triangles[d.mesh].empty())
+						continue;
+					std::vector<std::array<uint32_t, 3>> tris;
+					tris.reserve(part.triangles[d.mesh].size());
+					for (uint32_t t : part.triangles[d.mesh])
+						tris.push_back(meshes[d.mesh].triangles[t]);
+					partIb = s_->indexBuffer(tris.data(), tris.size());
+					ib = partIb.Get();
+					indices = static_cast<UINT>(tris.size() * 3);
+				}
+				ctx->UpdateSubresource(s_->matCb.Get(), 0, nullptr, &d.mat, 0, 0);
+				ID3D11ShaderResourceView* srvs[] = {d.diffuse ? d.diffuse : s_->white.Get(), d.normal ? d.normal : s_->flat.Get()};
+				ctx->PSSetShaderResources(0, 2, srvs);
+				const UINT stride = sizeof(Vertex), offset = 0;
+				ctx->IASetVertexBuffers(0, 1, d.vb.GetAddressOf(), &stride, &offset);
+				ctx->IASetIndexBuffer(ib, DXGI_FORMAT_R32_UINT, 0);
+				ctx->DrawIndexed(indices, 0, 0);
 			}
-			ctx->UpdateSubresource(s_->matCb.Get(), 0, nullptr, &d.mat, 0, 0);
-			ID3D11ShaderResourceView* srvs[] = {d.diffuse ? d.diffuse : s_->white.Get(), d.normal ? d.normal : s_->flat.Get()};
-			ctx->PSSetShaderResources(0, 2, srvs);
-			const UINT stride = sizeof(Vertex), offset = 0;
-			ctx->IASetVertexBuffers(0, 1, d.vb.GetAddressOf(), &stride, &offset);
-			ctx->IASetIndexBuffer(ib, DXGI_FORMAT_R32_UINT, 0);
-			ctx->DrawIndexed(indices, 0, 0);
-		}
-		ctx->OMSetRenderTargets(0, nullptr, nullptr);
+			ctx->OMSetRenderTargets(0, nullptr, nullptr);
 
-		const auto c8 = s_->readback<uint8_t>(color, W, H, 4);
-		const auto n16 = s_->readback<uint16_t>(normal, W, H, 4);
-		const auto z32 = s_->readback<float>(depth, W, H, 1);
+			c8 = s_->readback<uint8_t>(color, W, H, 4);
+			n16 = s_->readback<uint16_t>(normal, W, H, 4);
+			z32 = s_->readback<float>(depth, W, H, 1);
+		}
 
 		// Resolve: coverage = share of covered samples (or all or nothing past
 		// coverageThreshold); colour and normal averaged over covered samples only, depth = nearest.
@@ -311,6 +317,14 @@ std::vector<BakedView> ViewBaker::bakeParts(const std::vector<nif::Mesh>& meshes
 		out.push_back(std::move(bv));
 	}
 	return out;
+}
+
+void ViewBaker::clearTextures()
+{
+	std::lock_guard lock(s_->g.contextMutex);
+	s_->textures.clear();
+	s_->g.context->ClearState();
+	s_->g.context->Flush();
 }
 
 }

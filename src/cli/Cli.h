@@ -71,6 +71,7 @@ struct Args {
 	int terrainRepeatsPerCell = 24;     // world: landscape texture repeats per cell in baked terrain LOD (1..64; 24: legacy)
 	bool terrainNormalBc5 = false;      // world: store terrain LOD normal maps as BC5 instead of BC1
 	bool terrainForce = false;          // world: rebuild every terrain tile even when its inputs key matches
+	bool seasons = true;                // world: generate seasonal LOD when Seasons of Skyrim is installed (0: disable and prune seasonal files)
 	bool force = false;                 // world: build even when the inputs match the last complete build
 	bool terrain = false;               // refs: each ref of the area with the terrain height under it
 	bool autoLod = true;                // world / chunk: LOD models simplified from full models for objects that have none

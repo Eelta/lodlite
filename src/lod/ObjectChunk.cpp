@@ -307,7 +307,10 @@ std::array<float, 3> chunkCorner(int x, int y) { return {x * kCell, y * kCell, 0
 
 uint32_t chunkSegmentCount(int level) { return level == 4 ? 16 : 1; }
 
-std::string chunkFileName(std::string_view world, int level, int x, int y) { return std::format("{}.{}.{}.{}.bto", world, level, x, y); }
+std::string chunkFileName(std::string_view world, int level, int x, int y, SeasonId season)
+{
+	return std::format("{}.{}.{}.{}{}.bto", world, level, x, y, seasonFileSuffix(season));
+}
 
 std::optional<ChunkName> parseChunkFileName(std::string_view name)
 {
@@ -445,9 +448,11 @@ const std::vector<nif::Mesh>* MeshCache::get(const std::string& path)
 	std::optional<std::vector<nif::Mesh>> meshes;  // parsed outside the lock; a racing thread's copy is dropped
 	if (const auto generated = parseAutoLodPath(key)) {
 		// Only the simplified copy is kept: full models are many and large.
+		// Skip spline-animated (NiPathInterpolator) and skeletally animated meshes so
+		// flying/creature MSTT/ACTI/STAT refs are never frozen into static .bto LOD.
 		if (autoLod_)
 			if (auto bytes = assets_.read(generated->second))
-				if (auto full = nif::readMeshes(*bytes))
+				if (auto full = nif::readMeshes(*bytes, /*skipMoving=*/true))
 					if (auto s = simplifyModel(*full, generated->first, *autoLod_); !s.empty())
 						meshes = std::move(s);
 	}
@@ -1220,7 +1225,9 @@ std::vector<nif::LodShape> buildObjectChunk(const ChunkRequest& req, MeshCache& 
 					}
 			}
 			const bool pass = alphaTested(m.material);
-			const Cover cover = pass || !req.covers ? Cover::None : req.covers->of(*st.outcomes[outcomeIdx].base);  // no passthru snow shape
+			const auto& outcome = st.outcomes[outcomeIdx];
+			const Cover cover = pass || !req.covers ? Cover::None
+				: req.covers->of(*outcome.base, outcome.id, outcome.ref ? outcome.ref->base : 0, req.winterSnow);  // no passthru snow shape
 			// A part inside one texture repeat draws from the atlas page that holds its texture.
 			const AtlasSlot* placed = nullptr;
 			std::array<float, 2> shift{};
@@ -1350,13 +1357,25 @@ uint64_t opaqueTilingModelKey(const std::vector<nif::Mesh>& parts, bool atlasEna
 	Fnv h;
 	bool any = false;
 	for (const auto& m : parts) {
-		if (!fitsOneShape(m) || alphaTested(m.material))
+		if (!fitsOneShape(m))
 			continue;
 		if (atlasEnabled && atlasUvShift(m))
 			continue;
-		const std::string opSrc = opaqueTilingSourceOf(texturesPath(m.material.textures[0]));
-		if (!opSrc.empty() && assets.stamp(opSrc) && meshes.hasLowAlpha(opSrc)) {
-			h.str(opSrc);
+		const std::string diffPath = texturesPath(m.material.textures[0]);
+		const std::string normPath = texturesPath(m.material.textures[1]);
+		if (!alphaTested(m.material)) {
+			const std::string opSrc = opaqueTilingSourceOf(diffPath);
+			if (!opSrc.empty() && assets.stamp(opSrc) && meshes.hasLowAlpha(opSrc)) {
+				h.add(uint8_t{1}).str(opSrc);
+				any = true;
+			}
+		}
+		if (!diffPath.empty() && !diffPath.starts_with(kLodliteTextures) && assets.stamp(diffPath) && meshes.needsTilingCap(diffPath)) {
+			h.add(uint8_t{2}).str(diffPath);
+			any = true;
+		}
+		if (!normPath.empty() && !normPath.starts_with(kLodliteTextures) && assets.stamp(normPath) && meshes.needsTilingCap(normPath)) {
+			h.add(uint8_t{3}).str(normPath);
 			any = true;
 		}
 	}

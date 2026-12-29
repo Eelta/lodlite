@@ -12,6 +12,7 @@
 #include "LodModels.h"
 #include "Nif.h"
 #include "ObjectChunk.h"
+#include "Seasons.h"
 #include "vfs/AssetSource.h"
 #include "world/Model.h"
 
@@ -39,6 +40,7 @@ namespace DynamicFlag {
 	inline constexpr uint32_t ChildWorld = 1u << 4;      // placed in a merged child world (city)
 	inline constexpr uint32_t UseBaseSwaps = 1u << 5;    // apply MODS + STAT MATO from base (full model)
 	inline constexpr uint32_t StartsDisabled = 1u << 6;  // fallback initial state if parent/ref unresolved
+	inline constexpr uint32_t WinterSnow = 1u << 7;      // apply single-pass winter snow shader (Seasons of Skyrim)
 }
 
 // Indexes dynamic / animated / glow LOD NIFs shipped by DynDOLOD Resources SE and mods
@@ -105,16 +107,17 @@ struct DynamicSelection {
 
 DynamicSelection collectDynamicRefs(const world::WorldModel& model, const world::Worldspace& world,
 	const std::vector<ChildWorldLod>& merged, const LodModelIndex* lodModels,
-	const DynamicModelIndex& dynamicModels, const vfs::AssetSource& assets);
+	const DynamicModelIndex& dynamicModels, const vfs::AssetSource& assets,
+	const WinterSnowContext* winterSnow = nullptr);
 
-// Data-relative path: `lodlite\<world>.dynamic`.
-std::string dynamicListPath(std::string_view world);
+// Data-relative path: `lodlite\<world>[.<SUF>].dynamic`.
+std::string dynamicListPath(std::string_view world, SeasonId season = SeasonId::Default);
 
-// Writes `lodlite\<world>.dynamic` atomically (only when content changes).
+// Writes `lodlite\<world>[.<SUF>].dynamic` atomically (only when content changes).
 DynamicStats writeDynamicList(const std::filesystem::path& out, const world::WorldModel& model, std::string_view world,
-	const DynamicSelection& sel, const RotationConvention& rotation);
+	const DynamicSelection& sel, const RotationConvention& rotation, SeasonId season = SeasonId::Default);
 
-bool removeDynamicList(const std::filesystem::path& out, std::string_view world);
-bool dynamicListCurrent(const std::filesystem::path& out, std::string_view world);
+bool removeDynamicList(const std::filesystem::path& out, std::string_view world, SeasonId season = SeasonId::Default);
+bool dynamicListCurrent(const std::filesystem::path& out, std::string_view world, SeasonId season = SeasonId::Default);
 
 }

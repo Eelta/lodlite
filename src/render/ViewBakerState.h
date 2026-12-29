@@ -280,15 +280,18 @@ struct ViewBaker::State {
 			if (m.positions.empty() || m.triangles.empty())
 				continue;
 			const auto& mt = m.material;
+			const bool hasNormals = m.normals.size() == m.positions.size();
+			const bool hasUvs = m.uvs.size() == m.positions.size();
+			const bool hasColors = m.colors.size() == m.positions.size();
 			std::vector<Vertex> verts(m.positions.size());
 			for (size_t i = 0; i < verts.size(); ++i) {
 				auto& v = verts[i];
 				std::copy_n(m.positions[i].data(), 3, v.pos);
-				if (!m.normals.empty())
+				if (hasNormals)
 					std::copy_n(m.normals[i].data(), 3, v.nrm);
-				if (!m.uvs.empty())
+				if (hasUvs)
 					std::copy_n(m.uvs[i].data(), 2, v.uv);
-				if (!m.colors.empty())
+				if (hasColors)
 					std::copy_n(m.colors[i].data(), 4, v.col);
 				else
 					std::fill_n(v.col, 4, 1.0f);
@@ -309,9 +312,9 @@ struct ViewBaker::State {
 			const bool alphaTest = mt.hasAlpha && (mt.alphaFlags & 0x200);
 			const bool alphaBlend = mt.hasAlpha && (mt.alphaFlags & 0x1);
 			d.mat.alphaRef = alphaTest ? mt.alphaThreshold / 255.0f : alphaBlend ? 0.5f : -1.0f;
-			d.mat.flags = (alphaTest || alphaBlend ? kAlphaTest : 0) | (!m.colors.empty() && (mt.flags2 & kSlsf2VertexColors) ? kVertexColor : 0) |
-				(!m.colors.empty() && (mt.flags1 & kSlsf1VertexAlpha) && !(mt.flags2 & kSlsf2TreeAnim) ? kVertexAlpha : 0) | (mt.flags1 & kSlsf1ModelSpaceNormals ? kModelSpace : 0) |
-				(m.normals.empty() ? 0 : kHasNormals);
+			d.mat.flags = (alphaTest || alphaBlend ? kAlphaTest : 0) | (hasColors && (mt.flags2 & kSlsf2VertexColors) ? kVertexColor : 0) |
+				(hasColors && (mt.flags1 & kSlsf1VertexAlpha) && !(mt.flags2 & kSlsf2TreeAnim) ? kVertexAlpha : 0) | (mt.flags1 & kSlsf1ModelSpaceNormals ? kModelSpace : 0) |
+				(hasNormals ? kHasNormals : 0);
 			std::copy_n(mt.uvScale.data(), 2, d.mat.uvScale);
 			std::copy_n(mt.uvOffset.data(), 2, d.mat.uvOffset);
 			d.mat.greenSign = cfg.greenUp ? -1.0f : 1.0f;

@@ -123,7 +123,7 @@ Mo2Instance Mo2Instance::open(const fs::path& instanceDir, std::string profile, 
 	};
 	std::error_code iniEc;
 	const fs::path mo2Ini = instanceDir / "ModOrganizer.ini";
-	const bool hasMo2Ini = !instanceDir.empty() && fs::is_regular_file(mo2Ini, iniEc);
+	const bool hasMo2Ini = !instanceDir.empty() && fs::is_regular_file(winLongPath(mo2Ini), iniEc);
 	if (hasMo2Ini) {
 		for (auto& line : readLines(mo2Ini)) {
 			auto eq = line.find('=');
@@ -166,7 +166,7 @@ Mo2Instance Mo2Instance::open(const fs::path& instanceDir, std::string profile, 
 		m.profileDir_ = profilesDir / u8path(profile);
 	}
 	m.profile_ = profile;
-	if (m.profileDir_.empty() || !fs::is_directory(m.profileDir_))
+	if (m.profileDir_.empty() || !fs::is_directory(winLongPath(m.profileDir_)))
 		throw std::runtime_error(std::format("MO2 profile '{}' not found in {}", profile, pathU8(m.profileDir_.parent_path())));
 	m.skyrimIni_ = !overrides.skyrimIni.empty() ? overrides.skyrimIni : m.profileDir_ / "Skyrim.ini";
 	{
@@ -193,7 +193,7 @@ Mo2Instance Mo2Instance::open(const fs::path& instanceDir, std::string profile, 
 	std::vector<std::vector<std::string>> names(m.searchOrder_.size());
 	parallelFor(names.size(), 0, [&](size_t i) {
 		std::error_code ec;
-		for (fs::directory_iterator it(m.searchOrder_[i], fs::directory_options::skip_permission_denied, ec), end; !ec && it != end; it.increment(ec)) {
+		for (fs::directory_iterator it(winLongPath(m.searchOrder_[i]), fs::directory_options::skip_permission_denied, ec), end; !ec && it != end; it.increment(ec)) {
 			std::error_code e2;
 			if (it->is_regular_file(e2)) {
 				names[i].push_back(lower(fromU8(it->path().filename().u8string())));
@@ -259,7 +259,7 @@ std::optional<fs::path> Mo2Instance::resolve(const fs::path& relative) const
 	std::error_code ec;
 	for (auto& dir : searchOrder_) {
 		fs::path p = dir / relative;
-		if (fs::is_regular_file(p, ec))
+		if (fs::is_regular_file(winLongPath(p), ec))
 			return p;
 	}
 	return std::nullopt;

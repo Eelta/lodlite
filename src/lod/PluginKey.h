@@ -11,6 +11,7 @@
 //   - Reordering non-conflicting plugins (e.g. via LOOT) produces the exact same winning hashes.
 //   - Worldspace-specific edits invalidate only their own worldspace (and merged parent world).
 #include "BosSwaps.h"
+#include "Seasons.h"
 #include "vfs/AssetSource.h"
 #include "world/Model.h"
 
@@ -39,10 +40,11 @@ struct LodForms {
 	std::vector<std::pair<uint64_t, uint32_t>> lctns;   // sorted used LCTN FormKey -> groupIdx or kGlobalFormGroup
 	std::vector<uint64_t> bosEdids;                     // sorted lowercased EDID hashes of unresolved BOS base targets
 	std::vector<uint64_t> bosRegions;                   // sorted REGN FormKeys referenced by BOS [Forms|<Region>] filters
+	std::vector<uint64_t> bosRegionEdids;               // sorted lowercased EDID hashes of REGN filters in BOS [Forms|<Region>]
 };
 
 // Extracts exact FormKey dependency sets from a built WorldModel (after BOS swaps).
-LodForms buildLodForms(const world::WorldModel& model, const BosStats* bos = nullptr);
+LodForms buildLodForms(const world::WorldModel& model, const BosStats* bos = nullptr, const SeasonsData* seasons = nullptr);
 void saveLodForms(const std::filesystem::path& out, const LodForms& forms);
 std::optional<LodForms> loadLodForms(const std::filesystem::path& out);
 

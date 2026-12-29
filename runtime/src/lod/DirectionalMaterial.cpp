@@ -1,10 +1,11 @@
 #include "lod/DirectionalMaterial.h"
+#include "lod/Seasons.h"
 
 #include <cmath>
 
 namespace lodlite::lod
 {
-	// TESObjectSTAT::Clone3D (sub_1402726A0 in skyrim euphoria's SkyrimSE.exe IDA database), single-pass branch:
+	// TESObjectSTAT::Clone3D (SkyrimSE.exe 1.6.1170 sub_1402726A0), single-pass branch:
 	//   params = (falloffScale, falloffBias, 1 / noiseUVScale, cos(DNAM max angle in degrees))
 	//   color  = (singlePassColor, 1)
 	//   snow   = material flags != 0
@@ -34,8 +35,14 @@ namespace lodlite::lod
 		if (!material)
 			return DirectionalMaterial::kNone;
 		const auto& d = material->directionalData;
-		if (!d.singlePass)
+		if (!d.singlePass) {
+			// Seasons of Skyrim mutates TESObjectSTAT::data.materialObj in-place to its multipass
+			// snow shader (SOS_WIN_SnowMaterialObjectMP) when Prefer Multipass = true; project the
+			// matching single-pass snow shader onto MidRing/DynamicLod clones instead of leaving them bare.
+			if (material == MultiPassWinterSnowShader())
+				return ApplyWinterSnow(a_copy, a_base);
 			return DirectionalMaterial::kMultipass;
+		}
 
 		// The engine divides as is; a zero scale would give inf, so 1 like XPMF.
 		const float noise = d.noiseUVScale > 0.0f ? d.noiseUVScale : 1.0f;

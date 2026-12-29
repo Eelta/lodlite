@@ -14,6 +14,7 @@
 // (Better Dynamic Snow gives glaciers bds_blankmaterial.nif). This matches DynDOLOD's choice on
 // every snow and ash ref of this modlist.
 #include "ObjectChunk.h"
+#include "Seasons.h"
 
 #include <unordered_map>
 
@@ -26,6 +27,7 @@ public:
 	// Classifies every MATO of the model once (reads the model of each snow or ash material).
 	CoverIndex(const world::WorldModel& model, MeshCache& meshes);
 	Cover of(const world::BaseObject& base) const;
+	Cover of(const world::BaseObject& base, uint32_t refId, uint32_t baseId, const WinterSnowContext* winterSnow) const;
 	size_t count(Cover c) const;
 
 private:

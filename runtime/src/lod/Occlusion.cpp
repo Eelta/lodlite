@@ -5,10 +5,15 @@
 #include "util/GamePath.h"
 #include "util/Profile.h"
 
+#include <atomic>
+#include <bit>
+#include <cmath>
 #include <cstdint>
+#include <cstdlib>
 #include <cstring>
 #include <format>
 #include <fstream>
+#include <limits>
 #include <memory>
 #include <mutex>
 #include <shared_mutex>
@@ -72,6 +77,17 @@ namespace lodlite::lod
 
 		struct TvdtTable
 		{
+			struct QuadTree
+			{
+				std::int32_t swX = 0;
+				std::int32_t swY = 0;
+				std::int32_t stride = 0;
+				std::int32_t topLevel = 0;
+				// 0 = uninitialized, 1 = verified, 2 = rejected (fail open), 3 = initializing
+				std::atomic<std::uint8_t> state{ 0 };
+			};
+
+			std::string worldName;
 			std::uint32_t bytesPerCell = 0;
 			std::uint32_t nodeCount = 0;
 			std::int32_t minX = 0;
@@ -80,13 +96,89 @@ namespace lodlite::lod
 			std::int32_t height = 0;
 			std::vector<std::int32_t> index;
 			std::vector<std::uint8_t> bits;
+			mutable QuadTree tree;
+
+			static std::uint32_t SubtreeNodes(int a_h) noexcept
+			{
+				return ((1u << (2 * (a_h + 1))) - 1u) / 3u;
+			}
+
+			static std::uint32_t ComputeNodeBit(int a_topLevel, int a_level, int a_x, int a_y) noexcept
+			{
+				const int bx = a_x << a_level;
+				const int by = a_y << a_level;
+				std::uint32_t bit = 0;
+				for (int h = a_topLevel; h > a_level; --h) {
+					const int k = h - 1;
+					const int child = (((bx >> k) & 1) << 1) | ((by >> k) & 1);
+					bit += 1u + static_cast<std::uint32_t>(child) * SubtreeNodes(h - 1);
+				}
+				return bit;
+			}
+
+			// Reads (swX, swY, stride) once from BGSTerrainManager's live root node and
+			// self-verifies ComputeNodeBit against a non-root engine node's TVDT bit (+0x44).
+			void TryInitQuadTree(std::byte* a_manager, std::byte* a_node, bool a_cullClones) const noexcept
+			{
+				if (tree.state.load(std::memory_order_acquire) != 0 || !a_manager || !a_node)
+					return;
+				auto* root = *reinterpret_cast<std::byte* const*>(a_manager + 0x10);
+				if (!root || a_node == root)
+					return;  // wait for a child node so we verify non-zero Z-order bit math too
+
+				const auto rootSize = (*reinterpret_cast<const std::uint32_t*>(root + 0x40) >> 21) & 0x3FCu;
+				const auto rootX = static_cast<std::int32_t>(*reinterpret_cast<const std::int16_t*>(root + 0x48));
+				const auto rootY = static_cast<std::int32_t>(*reinterpret_cast<const std::int16_t*>(root + 0x4A));
+				const auto nodeSize = (*reinterpret_cast<const std::uint32_t*>(a_node + 0x40) >> 21) & 0x3FCu;
+				const auto nodeX = static_cast<std::int32_t>(*reinterpret_cast<const std::int16_t*>(a_node + 0x48));
+				const auto nodeY = static_cast<std::int32_t>(*reinterpret_cast<const std::int16_t*>(a_node + 0x4A));
+				const auto engineBit = *reinterpret_cast<const std::uint32_t*>(a_node + 0x44);
+
+				std::uint8_t expected = 0;
+				if (!tree.state.compare_exchange_strong(expected, 3, std::memory_order_acq_rel))
+					return;
+
+				bool ok = false;
+				int topLevel = 0;
+				if (rootSize >= 4 && rootSize <= 1024 && std::has_single_bit(rootSize) &&
+					nodeSize >= 4 && nodeSize < rootSize && std::has_single_bit(nodeSize)) {
+					topLevel = std::countr_zero(rootSize) - 2;
+					const int nodeLevel = std::countr_zero(nodeSize) - 2;
+					const std::int32_t stride = static_cast<std::int32_t>(rootSize);
+					const std::int32_t ox = nodeX - rootX;
+					const std::int32_t oy = nodeY - rootY;
+					const std::int32_t ns = static_cast<std::int32_t>(nodeSize);
+					if (SubtreeNodes(topLevel) == nodeCount &&
+						ox >= 0 && oy >= 0 && ox < stride && oy < stride &&
+						(ox % ns) == 0 && (oy % ns) == 0) {
+						const std::uint32_t calcBit = ComputeNodeBit(topLevel, nodeLevel, ox / ns, oy / ns);
+						ok = (calcBit == engineBit);
+					}
+				}
+
+				if (ok) {
+					tree.swX = rootX;
+					tree.swY = rootY;
+					tree.stride = static_cast<std::int32_t>(rootSize);
+					tree.topLevel = topLevel;
+					tree.state.store(1, std::memory_order_release);
+					logger::info("occlusion: verified quadtree for {} (sw={},{} stride={}, clone culling {})",
+						worldName, rootX, rootY, rootSize, a_cullClones ? "on" : "off");
+				} else {
+					tree.state.store(2, std::memory_order_release);
+					logger::warn("occlusion: quadtree verification failed for {} (root={},{} size={} node={},{} size={} bit={}): clone culling off for this world",
+						worldName, rootX, rootY, rootSize, nodeX, nodeY, nodeSize, engineBit);
+				}
+			}
 
 			bool test(std::int32_t a_cx, std::int32_t a_cy, std::uint32_t a_bit) const noexcept
 			{
-				if (a_cx < minX || a_cx >= minX + width || a_cy < minY || a_cy >= minY + height)
+				const std::int64_t cx = a_cx, cy = a_cy;
+				const std::int64_t x0 = minX, y0 = minY;
+				if (cx < x0 || cx >= x0 + width || cy < y0 || cy >= y0 + height)
 					return true;
-				const auto ix = static_cast<std::size_t>(a_cx - minX);
-				const auto iy = static_cast<std::size_t>(a_cy - minY);
+				const auto ix = static_cast<std::size_t>(cx - x0);
+				const auto iy = static_cast<std::size_t>(cy - y0);
 				const std::int32_t slot = index[iy * static_cast<std::size_t>(width) + ix];
 				if (slot < 0 || a_bit >= nodeCount)
 					return true;
@@ -98,6 +190,17 @@ namespace lodlite::lod
 		class TvdtStore
 		{
 		public:
+			const TvdtTable* getIfLoaded(RE::TESWorldSpace* a_world) const noexcept
+			{
+				if (!a_world)
+					return nullptr;
+				const RE::FormID id = a_world->GetFormID();
+				std::shared_lock lock(mutex_);
+				if (const auto it = worlds_.find(id); it != worlds_.end())
+					return it->second.get();
+				return nullptr;
+			}
+
 			const TvdtTable* get(RE::TESWorldSpace* a_world)
 			{
 				if (!a_world)
@@ -129,7 +232,12 @@ namespace lodlite::lod
 					logger::info("occlusion: no {} (using vanilla TVDT)", path);
 					return nullptr;
 				}
-				const auto fileSize = static_cast<std::uint64_t>(in.tellg());
+				const auto endPos = in.tellg();
+				if (endPos < 0) {
+					logger::warn("occlusion: unreadable size for {} (using vanilla TVDT)", path);
+					return nullptr;
+				}
+				const auto fileSize = static_cast<std::uint64_t>(endPos);
 				in.seekg(0, std::ios::beg);
 				TvdtFileHeader hdr{};
 				if (fileSize < sizeof(hdr) || !in.read(reinterpret_cast<char*>(&hdr), sizeof(hdr))) {
@@ -141,7 +249,8 @@ namespace lodlite::lod
 					return nullptr;
 				}
 				if (hdr.width <= 0 || hdr.height <= 0 || hdr.bytesPerCell == 0 || hdr.nodeCount == 0 ||
-					hdr.nodeCount > hdr.bytesPerCell * 8u) {
+					hdr.nodeCount > static_cast<std::uint64_t>(hdr.bytesPerCell) * 8ull ||
+					hdr.cellCount > static_cast<std::uint32_t>(std::numeric_limits<std::int32_t>::max())) {
 					logger::warn("occlusion: invalid geometry in {} (using vanilla TVDT)", path);
 					return nullptr;
 				}
@@ -154,6 +263,7 @@ namespace lodlite::lod
 				}
 
 				auto t = std::make_unique<TvdtTable>();
+				t->worldName = edid;
 				t->bytesPerCell = hdr.bytesPerCell;
 				t->nodeCount = hdr.nodeCount;
 				t->minX = hdr.minX;
@@ -176,18 +286,31 @@ namespace lodlite::lod
 				return t;
 			}
 
-			std::shared_mutex mutex_;
+			mutable std::shared_mutex mutex_;
 			std::unordered_map<RE::FormID, std::unique_ptr<TvdtTable>> worlds_;
 		};
 
 		TvdtStore s_store;
 		bool s_installed = false;
+		bool s_cullClones = true;
+
+		RE::TESWorldSpace* ResolveLodWorld(RE::TESWorldSpace* a_world) noexcept
+		{
+			auto* w = a_world;
+			for (int depth = 0; w && depth < 8 && w->parentWorld != nullptr &&
+				w->parentUseFlags.any(RE::TESWorldSpace::ParentUseFlag::kUseLODData); ++depth) {
+				w = w->parentWorld;
+			}
+			return w;
+		}
 
 		using CheckVisFn = std::uint8_t (*)(std::byte*, RE::TESObjectCELL*, std::uint8_t);
 
 		std::uint8_t checkVisibility(std::byte* a_node, RE::TESObjectCELL* a_cell, std::uint8_t a_exact,
 			const REL::Relocation<CheckVisFn>& a_orig)
 		{
+			if (!s_installed)
+				return a_orig(a_node, a_cell, a_exact);
 			prof::Scope profScope(prof::Bucket::kOcclusion);
 			// Skyrim's native occlusion bypass gates (SE 1.5.97):
 			//   SE 508303 (AE 379910, RVA 0x1DECA91): cleared while World Map is open, reset to 1 on close.
@@ -201,10 +324,11 @@ namespace lodlite::lod
 			if (!a_node || !a_cell)
 				return a_orig(a_node, a_cell, a_exact);
 			auto* manager = *reinterpret_cast<std::byte* const*>(a_node);
-			auto* world = manager ? engine::TerrainWorld(manager) : nullptr;
+			auto* world = manager ? ResolveLodWorld(engine::TerrainWorld(manager)) : nullptr;
 			const TvdtTable* table = world ? s_store.get(world) : nullptr;
 			if (!table)
 				return a_orig(a_node, a_cell, a_exact);
+			table->TryInitQuadTree(manager, a_node, s_cullClones);
 			if (a_cell->IsInteriorCell())
 				return 1;
 			const auto* xy = a_cell->GetCoordinates();
@@ -301,8 +425,9 @@ namespace lodlite::lod
 		}
 	}
 
-	bool InstallOcclusion()
+	bool InstallOcclusion(bool a_cullClones)
 	{
+		s_cullClones = a_cullClones;
 		if (s_installed)
 			return true;
 
@@ -335,5 +460,95 @@ namespace lodlite::lod
 		if (s_installed)
 			logger::info("occlusion: hooked BGSTerrainNode::CheckVisibility (SE 1.5.97: ID 31048 +0x49/+0x5B -> ID 31073)");
 		return s_installed;
+	}
+
+	bool OcclusionCullingActive() noexcept
+	{
+		if (!s_installed || !s_cullClones)
+			return false;
+		static REL::Relocation<const std::uint8_t*> enableOcclusion{ REL::RelocationID(508303, 379910) };
+		static REL::Relocation<const std::uint8_t*> cameraAboveMax{ REL::RelocationID(516109, 402260) };
+		if (*enableOcclusion == 0 || *cameraAboveMax != 0)
+			return false;
+		if (auto* cam = RE::PlayerCamera::GetSingleton(); cam && cam->IsInFreeCameraMode())
+			return false;
+		return true;
+	}
+
+	bool CurrentEyeCell(std::int32_t& a_outX, std::int32_t& a_outY) noexcept
+	{
+		constexpr float kCellSize = 4096.0f;
+		if (auto* cam = RE::PlayerCamera::GetSingleton(); cam && cam->cameraRoot) {
+			const auto& p = cam->cameraRoot->world.translate;
+			if (std::isfinite(p.x) && std::isfinite(p.y)) {
+				a_outX = static_cast<std::int32_t>(std::floor(p.x / kCellSize));
+				a_outY = static_cast<std::int32_t>(std::floor(p.y / kCellSize));
+				return true;
+			}
+		}
+		if (auto* player = RE::PlayerCharacter::GetSingleton()) {
+			const auto p = player->GetPosition();
+			if (std::isfinite(p.x) && std::isfinite(p.y)) {
+				a_outX = static_cast<std::int32_t>(std::floor(p.x / kCellSize));
+				a_outY = static_cast<std::int32_t>(std::floor(p.y / kCellSize));
+				return true;
+			}
+		}
+		return false;
+	}
+
+	bool IsCellVisible(RE::TESWorldSpace* a_world, std::int32_t a_eyeX, std::int32_t a_eyeY,
+		std::int32_t a_targetX, std::int32_t a_targetY, bool a_exact) noexcept
+	{
+		if (!a_world || !OcclusionCullingActive())
+			return true;
+		// Never cull anything within 2 cells of the camera (covers loaded cells and immediate surroundings).
+		if (std::abs(a_targetX - a_eyeX) <= 2 && std::abs(a_targetY - a_eyeY) <= 2)
+			return true;
+
+		RE::TESWorldSpace* lodWorld = ResolveLodWorld(a_world);
+		const TvdtTable* table = s_store.getIfLoaded(lodWorld);
+		if (!table || table->tree.state.load(std::memory_order_acquire) != 1)
+			return true;
+
+		const std::int32_t ox = a_targetX - table->tree.swX;
+		const std::int32_t oy = a_targetY - table->tree.swY;
+		const std::int32_t stride = table->tree.stride;
+		if (ox < 0 || oy < 0 || ox >= stride || oy >= stride)
+			return true;
+
+		const std::int32_t bx = ox >> 2;
+		const std::int32_t by = oy >> 2;
+		const std::int32_t maxB = (stride >> 2) - 1;
+		const int topLevel = table->tree.topLevel;
+
+		auto testBlock = [&](std::int32_t a_bx, std::int32_t a_by) noexcept -> bool {
+			if (a_bx < 0 || a_by < 0 || a_bx > maxB || a_by > maxB)
+				return true;
+			const std::uint32_t bit = TvdtTable::ComputeNodeBit(topLevel, 0, a_bx, a_by);
+			if (a_exact)
+				return table->test(a_eyeX, a_eyeY, bit);
+			for (std::int32_t dy = -1; dy <= 1; ++dy)
+				for (std::int32_t dx = -1; dx <= 1; ++dx)
+					if (table->test(a_eyeX + dx, a_eyeY + dy, bit))
+						return true;
+			return false;
+		};
+
+		if (testBlock(bx, by))
+			return true;
+		// Guard LOD4 (4x4 cell) block boundaries: a large/tall mesh whose pivot sits on cell 0 or 3
+		// of an occluded block can protrude into an adjacent visible block.
+		const std::int32_t lx = ox & 3;
+		const std::int32_t ly = oy & 3;
+		const std::int32_t adjX = (lx == 0) ? -1 : (lx == 3 ? 1 : 0);
+		const std::int32_t adjY = (ly == 0) ? -1 : (ly == 3 ? 1 : 0);
+		if (adjX != 0 && testBlock(bx + adjX, by))
+			return true;
+		if (adjY != 0 && testBlock(bx, by + adjY))
+			return true;
+		if (adjX != 0 && adjY != 0 && testBlock(bx + adjX, by + adjY))
+			return true;
+		return false;
 	}
 }
