@@ -10,6 +10,7 @@
 #include "LodMaterials.h"
 #include "LodModels.h"
 #include "LodSettings.h"
+#include "LodTextureBaker.h"
 #include "MidRing.h"
 #include "OcclusionFile.h"
 #include "PbrPatcher.h"
@@ -45,6 +46,7 @@ struct WorldLodConfig {
 	ObjectAtlasConfig atlas;
 	LargeRefMode largeRefs = LargeRefMode::Ring;  // what -LargeRef shapes hold (MidRing)
 	bool lodPickFit = true;  // LodModelIndex::build(pickByFit): in the shared key, so a switch re-checks every chunk
+	bool bakeLodTextures = true;  // 3D high-to-low UV bake un-ruled shipped LOD sheets from active full models
 };
 
 // Per-world caches reused across Default and seasonal passes (WIN/SPR/SUM/AUT) of the same
@@ -59,8 +61,8 @@ struct WorldSeasonShare {
 	std::map<std::tuple<std::string, std::string, uint64_t>, uint64_t> opaqueTilingKeys;
 
 	WorldSeasonShare(const world::WorldModel& model, const vfs::AssetSource& assets,
-		const TexGenRules* texGen, const PbrPatcher* pbr, const AutoLodConfig* autoLod) :
-		materials(assets, texGen, pbr), meshes(assets, &materials, autoLod), covers(model, meshes) {}
+		const TexGenRules* texGen, const PbrPatcher* pbr, const AutoLodConfig* autoLod, bool bakeLodTextures = true) :
+		materials(assets, texGen, pbr, bakeLodTextures), meshes(assets, &materials, autoLod), covers(model, meshes) {}
 };
 
 struct WorldLodInputs {
@@ -84,6 +86,8 @@ struct WorldLodInputs {
 	const std::map<std::string, float>* defaultTreeScale = nullptr;  // Default pass treeScale: if identical, reuse Default's tree atlas
 	bool buildOcclusion = true;                        // TVDT occlusion is season-invariant: built only on Default pass
 	WorldSeasonShare* seasonShare = nullptr;           // optional shared per-world caches reused across seasons
+	BakedPairIndex* bakedPairs = nullptr;              // optional shared (LOD, full) pair index reused across worlds
+	const vfs::AssetSource* rawAssets = nullptr;       // optional untracked AssetSource for cross-world baked index/checks
 };
 
 struct LevelStats {
@@ -115,6 +119,7 @@ struct WorldLodStats {
 	OcclusionFileStats occlusion;                 // lodlite\<world>.tvdt (OcclusionFile)
 	PbrLodTextureStats pbrTextures;               // LOD copies of PBR albedo (LodMaterials)
 	TexGenTextureStats texGenTextures;            // stitched LOD textures (TexGenTextures)
+	BakedLodTextureStats bakedTextures;           // 3D high-to-low UV baked LOD texture sheets (LodTextureBaker)
 	TilingLodTextureStats tilingTextures;         // mip-sliced <= 512px tiling LOD textures (LodMaterials)
 	TilingLodTextureStats opaqueTilingTextures;   // alpha=255 <= 512px copies of low-alpha opaque tiling diffuses (LodMaterials)
 	ObjectAtlasStats objectAtlas;                 // object LOD atlas (ObjectAtlas)
@@ -212,7 +217,7 @@ size_t removeWorldLod(const std::filesystem::path& out, std::string_view worldEd
 // worlds are built: a chunk not yet rewritten still points at its old textures. Nothing is
 // deleted while a manifest line does not list its textures (written before they were listed).
 struct UnusedLodTextures {
-	size_t pbr = 0, texGen = 0, tiling = 0, opaqueTiling = 0;
+	size_t pbr = 0, texGen = 0, baked = 0, tiling = 0, opaqueTiling = 0;
 };
 UnusedLodTextures removeUnusedLodTextures(const std::filesystem::path& out);
 

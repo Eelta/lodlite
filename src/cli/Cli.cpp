@@ -102,6 +102,7 @@ Args parse(int argc, char** argv)
 		else if (k == "--impostors") a.impostors = v != "0";
 		else if (k == "--clip") a.clip = v != "0";
 		else if (k == "--texgen") a.texGen = v != "0";
+		else if (k == "--bake-lod-textures") a.bakeLodTextures = v != "0";
 		else if (k == "--atlas") a.atlas = v != "0";
 		else if (k == "--force") a.force = v != "0";
 		else if (k == "--auto-lod") a.autoLod = v != "0";

@@ -136,6 +136,7 @@ namespace {
 			cfg.largeRefs = a.largeRefs;
 			cfg.autoLod.enabled = a.autoLod;
 			cfg.lodPickFit = a.lodPickFit;
+			cfg.bakeLodTextures = a.bakeLodTextures;
 			terrainCfg.threads = a.threads;
 			terrainCfg.bake.vertexColorStrength = a.terrainVertexColors ? 1.0f : 0.0f;
 			terrainCfg.defaultDiffuse = mo2.iniSetting("Landscape", "sDefaultLandDiffuseTexture");
@@ -270,7 +271,7 @@ namespace {
 			std::println("terrain: {} cells with heights ({:.1f} s)", terrain.cells(), secondsSince(tt));
 			const auto activeSeasons = p.seasons.activeSeasonsForWorld(world);
 			vfs::TrackingAssetSource tracker(assets);
-			lod::WorldSeasonShare worldShare(p.model, tracker, texGen ? &*texGen : nullptr, pbr.get(), &cfg.autoLod);
+			lod::WorldSeasonShare worldShare(p.model, tracker, texGen ? &*texGen : nullptr, pbr.get(), &cfg.autoLod, cfg.bakeLodTextures);
 			lod::WorldLodInputs in{&p.model, worldId, &p.lodModels, &tracker, p.impostors ? &*p.impostors : nullptr, p.gpu.get(), a.out};
 			if (a.clip)
 				in.terrain = &terrain;
@@ -281,6 +282,8 @@ namespace {
 			in.settings = settings.value_or(lod::LodSettings{});
 			in.activeSeasons = activeSeasons;
 			in.seasonShare = &worldShare;
+			in.bakedPairs = &p.bakedPairs;
+			in.rawAssets = &assets;
 			auto st = lod::buildWorldLod(in, cfg, [](const std::string& s) { std::println("{}", s); });
 
 			if (p.impostors) {
@@ -312,6 +315,11 @@ namespace {
 			std::println("stitched LOD textures: {} written, {} unchanged, {} failed{}", st.texGenTextures.written, st.texGenTextures.unchanged,
 				st.texGenTextures.failed,
 				st.texGenTextures.failedPaths.empty() ? "" : ", e.g. " + st.texGenTextures.failedPaths.front());
+		if (cfg.bakeLodTextures && (st.bakedTextures.written || st.bakedTextures.unchanged || st.bakedTextures.failed))
+			std::println("baked 3D LOD textures: {} written{}, {} unchanged, {} failed{}", st.bakedTextures.written,
+				st.bakedTextures.fallbackOnly ? std::format(" ({} shipped fallback)", st.bakedTextures.fallbackOnly) : std::string{},
+				st.bakedTextures.unchanged, st.bakedTextures.failed,
+				st.bakedTextures.failedPaths.empty() ? "" : ", e.g. " + st.bakedTextures.failedPaths.front());
 		std::println("tiling LOD textures (<= {}px): {} written ({} mip-sliced, {} re-encoded), {} unchanged, {} failed{}",
 			lod::kMaxTilingLodTextureSize, st.tilingTextures.written, st.tilingTextures.sliced, st.tilingTextures.reencoded,
 			st.tilingTextures.unchanged, st.tilingTextures.failed,
@@ -525,6 +533,7 @@ namespace {
 			lod::SeasonsData seasons;
 			lod::LodModelIndex lodModels;
 			lod::DynamicModelIndex dynamicModels;
+			lod::BakedPairIndex bakedPairs;
 			// The GPU also compresses the PBR LOD texture copies (BC7 on the CPU takes minutes per texture), so it exists even without trees.
 			std::unique_ptr<render::Gpu> gpu;
 			std::optional<lod::TreeImpostorCache> impostors;
@@ -646,9 +655,9 @@ int worldLod(const Args& a)
 	if (!failed)
 		run.refreshUpToDateMarks(worlds, reasons);
 	if (run.modifiedOutputs()) {
-		if (const auto un = lod::removeUnusedLodTextures(a.out); un.pbr || un.texGen || un.tiling || un.opaqueTiling)
-			std::println("LOD textures no chunk points at any more: {} PBR albedo copies, {} stitched textures, {} tiling copies, {} opaque tiling copies removed",
-				un.pbr, un.texGen, un.tiling, un.opaqueTiling);
+		if (const auto un = lod::removeUnusedLodTextures(a.out); un.pbr || un.texGen || un.baked || un.tiling || un.opaqueTiling)
+			std::println("LOD textures no chunk points at any more: {} PBR albedo copies, {} stitched textures, {} baked textures, {} tiling copies, {} opaque tiling copies removed",
+				un.pbr, un.texGen, un.baked, un.tiling, un.opaqueTiling);
 	}
 	run.updateGrassLod();
 	run.printImpostorTotals();

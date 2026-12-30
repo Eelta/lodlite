@@ -2,9 +2,9 @@
 
 **The zero-plugin, incremental distant LOD engine and universal SKSE runtime for Skyrim SE / AE / GOG + Mod Organizer 2**, by **Mentally0Unstable**.
 
-> **Version 0.11.0 — Full Release Candidate**
+> **Version 0.11.1 — Full Release Candidate**
 > One universal SKSE DLL covering **Skyrim SE 1.5.97, AE 1.6.x, GOG (1.6.659 / 1.6.1179), and AE 1.7.x (1.7.99 / 1.7.104+)** + **Mod Organizer 2**.
-> All core features are implemented and audited; `0.11.0-rc` is soaking in the wild for a few weeks to catch any remaining edge cases before `1.0.0`.
+> All core features are implemented and audited; `0.11.x-rc` is soaking in the wild to catch any remaining edge cases before `1.0.0`.
 
 ---
 
@@ -23,7 +23,7 @@
 - **Full Seasons of Skyrim Support Out of the Box:** Automatically detects `po3_SeasonsOfSkyrim.dll` and generates incremental `WIN` / `SPR` / `SUM` / `AUT` terrain, object, tree, MidRing, Dynamic LOD, Stand-In, and Grass LODs — including Winter dynamic snow shaders and automatic snow swaps — while sharing seasonal atlases and fast-copying identical tiles/chunks (zero overhead when Seasons is not installed).
 - **Built-In Dynamic LOD & Walled-City Stand-Ins (Zero Scripts, Zero ESP):** Quest-stage and enable-parent switching, night-glow windows, spinning windmills, waterwheels, waterfalls, fires, ships, and `NAVM`-bounded walled-city exterior stand-ins are all driven natively in C++ by `lodlite.dll` — with World Map safety and a `BSOrderedNode` cap preventing engine alpha-pool crashes on dense vistas.
 - **VRAM-Friendly by Design:** Automatically mip-slices oversized 2K/4K/8K non-atlased tiling LOD textures down to ≤ 512 px without re-encoding (preventing 4–5 GB VRAM spikes on wide basins), enforces opaque alpha on opaque diffuses, packs multi-page 4K BC7 atlases with GPU TDR protection, and streams atlas pages cleanly so massive multi-world modlists never run out of memory.
-- **Truly Universal — Vanilla, ENB, Community Shaders & TruePBR:** Community Shaders is **not** required. Works out of the box on vanilla shaders, ENB, Community Shaders, Open Shaders, and Bottled Shaders; reads `PBRNifPatcher` / PGLite rules natively; derives TexGen stitch rules automatically without requiring DynDOLOD installed; and ships **one universal SKSE DLL** for SE 1.5.97, AE 1.6.x, GOG, and AE 1.7.x.
+- **Truly Universal — Vanilla, ENB, Community Shaders & TruePBR:** Community Shaders is **not** required. Works out of the box on vanilla shaders, ENB, Community Shaders, Open Shaders, and Bottled Shaders; reads `PBRNifPatcher` / PGLite rules natively; stitches TexGen rules and automatically bakes un-ruled shipped `textures\lod\*` sheets (cities, bridges, Dwemer ruins, walls, and mods) from your active full-model textures & TruePBR without requiring DynDOLOD or TexGen; and ships **one universal SKSE DLL** for SE 1.5.97, AE 1.6.x, GOG, and AE 1.7.x.
 
 ---
 
@@ -111,7 +111,6 @@ There are two archives to install:
 - **Mod Organizer 2 only** (no Vortex / standalone `Data\` launcher yet).
 - **No Skyrim VR build** at this time.
 - **No legacy static `.bto` Grass LOD** (grass LOD is provided via Community Shaders Grass Optimizations `_LOD0`/`_LOD1` meshes rather than legacy ENB/NGIO `.bto` grass billboards).
-- **Far city LOD sheets without `TexGen Output`:** Distant city wall sheets beyond `MidRing` fall back to `DynDOLOD Resources SE` textures rather than 3D-rendered TexGen sheets.
 
 ---
 

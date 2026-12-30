@@ -60,6 +60,7 @@ struct Args {
 	bool clip = true;                   // world: clip object triangles under the terrain (0: A/B baseline)
 	bool atlas = true;                  // world: object LOD atlas (0: every LOD shape keeps its own texture)
 	bool texGen = true;                 // world / chunk: stitch TexGen-rule LOD textures (0: LOD models' own textures)
+	bool bakeLodTextures = true;        // world: 3D high-to-low UV bake un-ruled shipped LOD sheets from active full models
 	bool derive = false;                // rules: derive stitch rules from the shipped copies and compare them with TexGen's
 	fs::path texGenRules;               // TexGen rule folder (default: found through MO2's registered TexGen / DynDOLOD)
 	bool texGenProgram = true;          // world / chunk: the registered programs' rule folders (0: mods' Data\DynDOLOD\ rules only, as without DynDOLOD; --texgen-rules wins)

@@ -52,6 +52,7 @@ namespace {
 	// The whole-build check's own version: bumped for a code change the inputs key cannot see but
 	// whose chunk hashes already single out the chunks it changes, so the next run does the chunk
 	// check once and rebuilds only those (kBuildVersion would rebuild every chunk).
+	// 23: 3D high-to-low UV baking for un-ruled shipped LOD texture sheets (LodTextureBaker) + TexGenRule lookup when full model is null;
 	// 22: Seasons of Skyrim multi-season LOD support (WIN/SPR/SUM/AUT terrain/object/tree/MidRing/DynamicLod/StandIns + Winter dynamic snow shader);
 	// 21: omit permanently InitiallyDisabled refs from DynamicLod NightGlow overlays + preserve clampMode/noSpecular/glow/softLighting/rimPower on city stand-in shapes + sanitize NaN/extreme XCLW/VHGT;
 	// 20: force alpha=255 on non-atlased opaque LOD diffuse textures whose source carries low/zero alpha (fixes invisible PBR/vanilla tiling LOD walls, roofs, columns, ice floes, and glaciers under LOD_Objects alpha test);
@@ -74,7 +75,7 @@ namespace {
 	// 3: dynamic LOD clutter filter tightened (sky clouds, fog, river rapids, lanterns, grain mills);
 	// 2: chunk hash covers the auto-LOD settings of generated models (outputs built while it did not
 	// kept chunks whose generated models changed); 1: alternate textures (MODS) on LOD shapes.
-	constexpr uint64_t kInputsVersion = 22;
+	constexpr uint64_t kInputsVersion = 23;
 	// Bump when the same inputs would produce different chunk files (builder or writer
 	// changes): every chunk is then rebuilt once.
 	constexpr uint64_t kBuildVersion = 32;  // 32: LOD4-only -LargeRef shapes + 512px mip-sliced tiling LOD textures and 512px PBR LOD cap; 31: dynamic/animated/quest-switched refs promoted to lodlite\<world>.dynamic and excluded from static chunks; 30: shapes with no normal map get textures\lodlite\flat_n.dds; 29: chunk hash covers the terrain each clipped ref reaches (was the chunk + 3 cells); 28: atlas keys planned after clipping (no slot for a part clipped away); 27: objsnowHD of 26 reverted; 25: ground-blend skirts left out (groundBlendShape); 24: objects with no LOD model get one simplified from the full model (AutoLod); 23: models drawn as the game does (skinned shapes posed, active NiSwitchNode child only); 22: -LargeRef shapes hold the mid ring (MidRing: RNAM of every plugin); 21: large refs overridden by a non-master plugin are not large; 20: object LOD atlas; 19: refs ordered and hashed by FormKey, dress inputs hashed; 18: large-ref extra data named DOLRED; 17: TexGen-rule LOD textures stitched by lodlite; 16: snow / ash cover shapes; 15: small rock clutter left out; 13: ground clip depth 16 (was 128); 12: and under the water; 11: triangles under the terrain clipped; 10: LOD-only textures follow the PBR patcher (9: stand-in models get a BSFadeNode root)
@@ -365,7 +366,7 @@ WorldLodKeyParts worldLodSharedKeyParts(const vfs::AssetSource& assets, const st
 			h.add(l);
 		h.add(cfg.rotation.order).add(cfg.rotation.sign).add(cfg.treeRules.minHeight);
 		h.add(choices.trees ? treeBakeKey(*choices.trees) : uint64_t{0}).add(choices.trees ? kTreeBillboardVersion : uint32_t{0}).add(choices.clip).add(choices.standIns);
-		h.add(cfg.largeRefs).add(cfg.autoLod.key()).add(cfg.lodPickFit);
+		h.add(cfg.largeRefs).add(cfg.autoLod.key()).add(cfg.lodPickFit).add(cfg.bakeLodTextures);
 		h.add(cfg.atlas.enabled).add(cfg.atlas.page).add(cfg.atlas.maxLodTile).add(cfg.atlas.maxFullTile).add(cfg.atlas.minTile);
 		h.add(choices.terrain != nullptr);
 		parts.options = h.h;
@@ -402,7 +403,8 @@ UnusedLodTextures removeUnusedLodTextures(const fs::path& out)
 	if (!used)
 		return {};
 	return {removeUnusedPbrLodTextures(out, *used), removeUnusedTexGenTextures(out, *used),
-		removeUnusedTilingLodTextures(out, *used), removeUnusedOpaqueTilingLodTextures(out, *used)};
+		removeUnusedBakedLodTextures(out, *used), removeUnusedTilingLodTextures(out, *used),
+		removeUnusedOpaqueTilingLodTextures(out, *used)};
 }
 
 size_t removeSeasonWorldLod(const fs::path& out, std::string_view world, SeasonId season)
@@ -476,6 +478,8 @@ std::string sharedOutputsMissingReason(const fs::path& out, const vfs::AssetSour
 		return "missing PBR LOD textures";
 	if (!texGenTexturesPresent(out, pbrTone))
 		return "missing stitched TexGen textures";
+	if (!bakedLodTexturesPresent(out, pbrTone))
+		return "missing baked LOD textures";
 	if (!tilingLodTexturesPresent(out))
 		return "missing tiling LOD textures";
 	if (!opaqueTilingLodTexturesPresent(out, pbrTone))
@@ -910,7 +914,7 @@ WorldLodStats buildWorldLod(const WorldLodInputs& in, const WorldLodConfig& cfg,
 
 	std::optional<WorldSeasonShare> localShare;
 	if (!in.seasonShare)
-		localShare.emplace(model, *in.assets, in.texGen, in.pbr, &cfg.autoLod);
+		localShare.emplace(model, *in.assets, in.texGen, in.pbr, &cfg.autoLod, cfg.bakeLodTextures);
 	WorldSeasonShare& share = in.seasonShare ? *in.seasonShare : *localShare;
 	FullModelMaterials& materials = share.materials;
 	MeshCache& meshes = share.meshes;
@@ -1158,10 +1162,14 @@ WorldLodStats buildWorldLod(const WorldLodInputs& in, const WorldLodConfig& cfg,
 	stats.pbrTextures = writePbrLodTextures(materials.pbrSources(&plannedTextures), *in.assets, in.out, in.gpu, stats.threads, pbrTone);
 	if (in.texGen)
 		stats.texGenTextures = writeTexGenTextures(materials.texGenTextures(&plannedTextures), *in.texGen, *in.assets, in.out, in.gpu, pbrTone);
+	if (cfg.bakeLodTextures)
+		stats.bakedTextures = writeBakedLodTextures(materials.bakedSources(&plannedTextures), model, *in.lodModels, *in.assets, in.pbr, in.out, in.gpu,
+			stats.threads, pbrTone, in.bakedPairs, in.rawAssets);
 	stats.tilingTextures = writeTilingLodTextures(plannedTilingSources, *in.assets, in.out, in.gpu, stats.threads);
 	stats.opaqueTilingTextures = writeOpaqueTilingLodTextures(plannedOpaqueTilingSources, *in.assets, in.out, in.gpu, stats.threads, pbrTone);
 	std::unordered_set<std::string> generatedReady = stats.pbrTextures.ready;
 	generatedReady.insert(stats.texGenTextures.ready.begin(), stats.texGenTextures.ready.end());
+	generatedReady.insert(stats.bakedTextures.ready.begin(), stats.bakedTextures.ready.end());
 	writeFlatNormalTexture(in.out);
 	stats.textureSeconds = secondsSince(tPhase);
 

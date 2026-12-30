@@ -97,7 +97,7 @@ class Lodlite(mobase.IPluginTool):
         return "Updates lodlite's distant LOD from the load order before the game starts (and from the Tools menu)."
 
     def version(self) -> mobase.VersionInfo:
-        return mobase.VersionInfo(0, 11, 0, mobase.ReleaseType.CANDIDATE)
+        return mobase.VersionInfo(0, 11, 1, mobase.ReleaseType.CANDIDATE)
 
     def displayName(self) -> str:
         return "lodlite: Update LOD"
