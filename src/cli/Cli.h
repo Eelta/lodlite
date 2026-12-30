@@ -67,6 +67,7 @@ struct Args {
 	bool terrainTiles = true;           // world: terrain LOD meshes and textures from LAND (lod/TerrainLod; 0: none, an earlier build's deleted)
 	bool terrainVertexColors = true;    // world / terraintile --textures: bake LAND vertex colors (VCLR) into terrain LOD diffuse textures
 	bool seasons = true;                // world: generate seasonal LOD when Seasons of Skyrim is installed (0: disable and prune seasonal files)
+	bool grassLod = true;               // world: generate _LOD0/_LOD1 grass meshes when CS Grass Optimizations is installed (0: disable and prune)
 	bool force = false;                 // world: build even when the inputs match the last complete build
 	bool terrain = false;               // refs: each ref of the area with the terrain height under it
 	bool autoLod = true;                // world / chunk: LOD models simplified from full models for objects that have none
@@ -121,6 +122,7 @@ int impostor(const Args& a);
 int chunk(const Args& a);
 int rules(const Args& a);
 int worldLod(const Args& a);
+int grassLodCmd(const Args& a);
 int pbrCheck(const Args& a);
 int listFolder(const Args& a);
 int scan(const Args& a);

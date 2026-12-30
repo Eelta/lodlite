@@ -13,6 +13,7 @@ lodlite automatically builds object, tree, terrain, and occlusion LOD directly f
 - **Terrain LOD:** Generates `.btr` terrain & water meshes (including water-only ocean tiles) plus linear-light diffuse and normal maps directly from `LAND` records, matching TruePBR / Community Shaders landscapes.
 - **Zero-plugin TVDT Occlusion:** Computes conservative per-world `.tvdt` visibility tables and injects them at runtime (fixing ocean/terrain holes and culling hidden MidRing/DynamicLod clones behind ridges without an `Occlusion.esp`).
 - **Seasons of Skyrim support:** Automatically detects `po3_SeasonsOfSkyrim.dll` and generates incremental seasonal terrain, object, tree, MidRing, DynamicLod, and StandIn LODs (`WIN`/`SPR`/`SUM`/`AUT`) plus Winter snow shaders (`objsnow` + runtime single-pass snow projection), sharing atlases and fast-copying unchanged chunks/tiles with zero overhead when Seasons is not installed.
+- **Grass Optimizations LOD meshes:** Automatically detects Community Shaders **Grass Optimizations** (and forks such as Open Shaders / Bottled Shaders) and incrementally generates simplified `_LOD0.nif` and `_LOD1.nif` meshes under `meshes\LOD\Grass\` preserving exact source shaders, PBR materials, vertex normals, and wind alpha — without modifying full grass NIFs or adding extra texture atlases.
 - **PGLite / TruePBR aware:** Reads `PBRNifPatcher` configs directly so distant object and terrain LOD follow your PBR setup without needing pre-patched meshes.
 - **Standalone texture stitching:** Automatically derives stitch rules from shipped LOD textures and synthesizes `*noalpha` textures without requiring `DynDOLOD` to be installed (if `Tools\DynDOLOD\Configs` is present, its rules are used as an optional bonus).
 - **SKSE Runtime (`lodlite.dll`):**
@@ -58,15 +59,15 @@ There are two files to install:
   - `[Occlusion]`: `bEnabled`, `bCullClones`.
   - `[Seasons]`: `bEnabled` (queries `po3_SeasonsOfSkyrim.dll`'s public `GetCurrentSeason` API with INI+Calendar fallback).
   - `[Debug]`: `bProfileStutters`, `fSpikeThresholdMs`.
-- **MO2 plugin settings:** In MO2 **Settings → Plugins → lodlite**, configure `executables`, `output_mod`, `runtime_mod`, `terrain_vertex_colors`, `map_lod32`, `seasons`, and `exclude_worlds`. Unchecking the `lodlite - Output` mod in MO2 turns lodlite builds off cleanly.
+- **MO2 plugin settings:** In MO2 **Settings → Plugins → lodlite**, configure `executables`, `output_mod`, `runtime_mod`, `terrain_vertex_colors`, `map_lod32`, `seasons`, `grass_lod`, and `exclude_worlds`. Unchecking the `lodlite - Output` mod in MO2 turns lodlite builds off cleanly.
 - **Logs:**
   - Build log: `<MO2 Instance>\logs\lodlite.log` (previous run kept in `lodlite.prev.log`)
   - Runtime SKSE log: `Documents\My Games\Skyrim Special Edition\SKSE\lodlite.log`
 
-## Current Alpha Limitations
+## Current Limitations
 
 - **MO2 only** (no Vortex plugin or Skyrim VR build yet).
-- **Grass LOD** is not implemented yet.
+- **Static `.bto` Grass LOD (legacy ENB/NGIO `.cgid` billboards)** is not implemented (Community Shaders **Grass Optimizations** `_LOD0`/`_LOD1` mesh LOD is supported automatically).
 - **City LOD sheets without `TexGen Output`:** Far city sheets beyond `MidRing` fall back to `DynDOLOD Resources SE` textures rather than 3D-rendered TexGen sheets.
 
 ## Building From Source
@@ -75,7 +76,7 @@ Windows, Visual Studio 2022 (MSVC), CMake, Ninja, and vcpkg (manifest mode):
 
 - CLI: `build.cmd Release` → `build\Release\lodlite_cli.exe`
 - SKSE runtime: clone [CommonLibSSE-NG](https://github.com/CharmedBaryon/CommonLibSSE-NG) into `runtime\extern\CommonLibSSE-NG` (or set `COMMONLIB_SSE_PATH`), then run `runtime\build.cmd Release` → `runtime\build\Release\lodlite.dll`
-- Release archives: `tools\package.ps1` → `out\release\EasyLod-lodlite-SKSE-<version>-alpha.zip` & `EasyLod-lodlite-MO2-Plugin-<version>-alpha.zip`
+- Release archives: `tools\package.ps1` → `out\release\EasyLod-lodlite-SKSE-<version>-rc.zip` & `EasyLod-lodlite-MO2-Plugin-<version>-rc.zip`
 
 ## Credits
 

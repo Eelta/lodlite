@@ -104,6 +104,35 @@ std::vector<uint8_t> writeObjectLod(const std::vector<LodShape>& shapes, const s
 // shader flags are cleared: the engine draws it as an ordinary object.
 std::vector<uint8_t> writeStaticModel(const std::vector<LodShape>& shapes, const std::array<float, 3>& origin, const std::string& rootName);
 
+// Single-shape grass mesh extracted from a GRAS NIF for Community Shaders Grass Optimizations
+// (_LOD0.nif / _LOD1.nif). Preserves exact vertex format, normals, wind alpha (colors), and
+// shader/texture slots so generated LOD meshes share the source grass material seamlessly
+// across all Grass Optimizations versions and CS forks.
+struct GrassMesh {
+	std::string name;
+	Material material;
+	uint32_t clampMode = 3;  // BSLightingShaderProperty::textureClampMode
+	bool fullPrecision = false;
+	bool hasNormals = false;
+	bool hasTangents = false;
+	bool hasColors = false;
+	std::vector<std::array<float, 3>> positions;
+	std::vector<std::array<float, 3>> normals;
+	std::vector<std::array<float, 2>> uvs;
+	std::vector<std::array<float, 4>> colors;
+	std::vector<std::array<uint32_t, 3>> triangles;
+};
+
+// Reads a grass NIF's visible geometry into one GrassMesh (child-node and shape transforms
+// baked into model space). Returns nullopt if unparseable, skinned, multi-material, or missing
+// a BSLightingShaderProperty with a diffuse texture.
+std::optional<GrassMesh> readGrassMesh(const std::vector<uint8_t>& bytes);
+
+// Writes a Grass Optimizations compatible LOD NIF: plain NiNode root -> single BSTriShape with
+// strictly identity local transforms, matching the source mesh's vertex format, shader,
+// textures, and alpha property (no extra data blocks).
+std::vector<uint8_t> writeGrassLodModel(const GrassMesh& mesh);
+
 // A terrain LOD tile (.btr), positions in world units relative to the node corner (the engine places
 // the tile; shapes keep translation 0). Stored as xLODGen and the engine's own tiles are:
 // BSMultiBoundNode 'chunk' > BSTriShape 'land' (half precision position + UV, shape scale = level,

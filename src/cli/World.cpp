@@ -1,5 +1,6 @@
 #include "Cli.h"
 #include "BosSwaps.h"
+#include "GrassLod.h"
 #include "ObjectChunk.h"
 #include "PluginKey.h"
 #include "Seasons.h"
@@ -471,6 +472,32 @@ namespace {
 				cli::printLodFitPicks(parts_->lodModels);
 		}
 
+		void updateGrassLod()
+		{
+			if (!a.grassLod) {
+				if (const size_t removed = lod::removeGrassLod(a.out); removed > 0)
+					std::println("grass LOD disabled: {} file{} removed", removed, removed == 1 ? "" : "s");
+				return;
+			}
+			const auto s = lod::buildGrassLod(files, assets, a.out, a.force);
+			if (!s.detected) {
+				if (s.removed > 0)
+					std::println("grass LOD: Grass Optimizations not installed, {} stale file{} removed", s.removed, s.removed == 1 ? "" : "s");
+				return;
+			}
+			if (s.upToDate) {
+				std::println("grass LOD (Grass Optimizations): current ({} models, {} _LOD0, {} _LOD1; {:.2f} s)",
+					s.totalModels, s.keptLod0, s.keptLod1, s.seconds);
+			} else if (s.sourceTris > 0) {
+				std::println("grass LOD (Grass Optimizations): {} models ({} _LOD0 built, {} _LOD1 built, {} kept, {} shipped, {} small, {} removed; tris {} -> {} / {}; {:.2f} s)",
+					s.totalModels, s.builtLod0, s.builtLod1, s.keptLod0 + s.keptLod1, s.shippedLod0 + s.shippedLod1,
+					s.skippedSmall, s.removed, s.sourceTris, s.lod0Tris, s.lod1Tris, s.seconds);
+			} else {
+				std::println("grass LOD (Grass Optimizations): {} models ({} kept, {} shipped, {} small, {} removed; {:.2f} s)",
+					s.totalModels, s.keptLod0 + s.keptLod1, s.shippedLod0 + s.shippedLod1, s.skippedSmall, s.removed, s.seconds);
+			}
+		}
+
 		double seconds() const { return secondsSince(t0); }
 		bool modifiedOutputs() const { return builtAny_ || removedAny_; }
 
@@ -623,6 +650,7 @@ int worldLod(const Args& a)
 			std::println("LOD textures no chunk points at any more: {} PBR albedo copies, {} stitched textures, {} tiling copies, {} opaque tiling copies removed",
 				un.pbr, un.texGen, un.tiling, un.opaqueTiling);
 	}
+	run.updateGrassLod();
 	run.printImpostorTotals();
 	run.printLodFitPicks();
 	std::println("{} worlds, {} not found; {:.1f} s", worlds.size(), failed, run.seconds());
