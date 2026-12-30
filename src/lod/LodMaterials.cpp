@@ -570,7 +570,7 @@ PbrLodTextureStats writePbrLodTextures(const std::set<std::string>& sources, con
 		for (size_t k = 0; k < img->rgba.size(); k += 4)
 			for (int c = 0; c < 3; ++c)
 				img->rgba[k + c] = lut[img->rgba[k + c]];
-		render::saveDds(*img, dst, {render::DdsFormat::BC7}, gpu);
+		render::saveDds(*img, dst, {.format = render::DdsFormat::BC7, .parallel = false}, gpu);
 		r = {Outcome::Written, {stamp, content}};
 	});
 

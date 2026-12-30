@@ -28,6 +28,9 @@ struct DdsOptions {
 	bool linearLightMips = false;
 	// With coverageAlphaRef: tiles that each keep their own coverage (empty: the image as one).
 	std::vector<CoverageRegion> coverageRegions = {};
+	// CPU compression parallelism (DirectXTex OpenMP). Set false when the caller is already
+	// inside a parallelFor loop to avoid nested N x N thread oversubscription.
+	bool parallel = true;
 };
 
 // Full mip chain (box filter, or linear for sizes that are not powers of two). BC7 is

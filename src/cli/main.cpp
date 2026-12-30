@@ -120,6 +120,9 @@ int runMain(int argc, char** argv)
 int wmain(int argc, wchar_t** wargv)
 {
 	SetConsoleOutputCP(CP_UTF8);
+	// Run at Below Normal priority so multi-core LOD builds never starve interactive input or
+	// inherit an elevated priority class from MO2, while still using 100% of idle CPU cycles.
+	SetPriorityClass(GetCurrentProcess(), BELOW_NORMAL_PRIORITY_CLASS);
 	std::vector<std::string> storage;
 	storage.reserve(static_cast<size_t>(argc));
 	for (int i = 0; i < argc; ++i) {

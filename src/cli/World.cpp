@@ -23,6 +23,8 @@
 #include "vfs/TrackingAssetSource.h"
 #include "world/Builder.h"
 #include "TerrainLod.h"
+#include "WorldInputs.h"
+#include "util/Hash.h"
 #include "world/Terrain.h"
 #include "world/TerrainLayers.h"
 
@@ -159,6 +161,12 @@ namespace {
 				std::println("Seasons of Skyrim: detected but disabled ({})", a.seasons ? "Season Type = 0" : "--seasons 0");
 			std::println("inputs: {} plugins, {} loose files in {} folders, {} archives ({:.1f} s: plugins {:.1f}, file index {:.1f}, TexGen rules {:.1f})", names.size(),
 				assets.looseCount(), mo2.searchOrder().size(), assets.archiveCount(), secondsSince(t0), tPlugins, tIndex - tPlugins, secondsSince(t0) - tIndex);
+			// Inactive terrain LOD generation plugin (SSE-Terrain-Tamriel(-Extend).esm): read for Tamriel terrain only.
+			if (const auto t = mo2.terrainOnlyPlugin()) {
+				terrainOnlyName = t->first;
+				terrainOnlyStamp = assets.stamp(t->first);
+				std::println("terrain only (not active in game): {}", terrainOnlyName);
+			}
 		}
 
 		// --world all: every world with a LODSettings file and its own LOD (lod/WorldSelection);
@@ -211,6 +219,8 @@ namespace {
 			auto p = sharedKeyParts;
 			p.plugins = pluginKey.keyForWorld(world);
 			p.seasons = seasonsKey.keyForWorld(world);
+			if (!terrainOnlyName.empty() && iequals(world, "Tamriel"))
+				p.terrain = Fnv{}.add(p.terrain).str(vfs::normalizePath(terrainOnlyName)).add(terrainOnlyStamp).h;
 			return p;
 		}
 
@@ -546,6 +556,9 @@ namespace {
 						parts_->seasons.synthesizedWinterAuto ? " (synthesized winter auto-swaps)" : "",
 						parts_->seasons.winterSnowAvailable ? "on" : "off");
 				}
+				const size_t probsBefore = problems.size();
+				if (const auto added = addTerrainOnlyPlugin(parts_->lo, mo2, &problems); added.empty() && !terrainOnlyName.empty() && problems.size() > probsBefore)
+					std::println("warning: {}", problems.back());
 			}
 			return *parts_;
 		}
@@ -571,6 +584,8 @@ namespace {
 		std::string sharedOutputsReason;
 		lod::WorldLodKeyParts sharedKeyParts;
 		uint64_t sharedKey = 0;  // inputs every world's key starts from (lod::worldLodSharedKey)
+		std::string terrainOnlyName;
+		uint64_t terrainOnlyStamp = 0;
 		bool builtAny_ = false;
 		bool removedAny_ = false;
 		bool formsUpdated_ = false;

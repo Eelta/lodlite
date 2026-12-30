@@ -293,8 +293,8 @@ TerrainLodStats buildTerrainLod(const TerrainLodInputs& in, const fs::path& out,
 		const auto tex = tile ? bakeTerrainTextures(bake, n.level, n.x, n.y, bakeConfig(cfg, in.tree, n.level), &bs) : std::nullopt;
 		if (!tex)
 			return;
-		replaceFile(pathBelow(out, files[1]), render::encodeDds(tex->diffuse, {.format = render::DdsFormat::BC1, .linearLightMips = true}));
-		replaceFile(pathBelow(out, files[2]), render::encodeDds(tex->normal, {.format = render::DdsFormat::BC1}));
+		replaceFile(pathBelow(out, files[1]), render::encodeDds(tex->diffuse, {.format = render::DdsFormat::BC1, .linearLightMips = true, .parallel = false}));
+		replaceFile(pathBelow(out, files[2]), render::encodeDds(tex->normal, {.format = render::DdsFormat::BC1, .parallel = false}));
 		replaceFile(pathBelow(out, files[0]), writeTerrainTile(*tile, in.world, n.level, n.x, n.y, in.season));
 		keys[i] = key;
 		built[i] = 1;
