@@ -1263,6 +1263,8 @@ std::vector<nif::LodShape> buildObjectChunk(const ChunkRequest& req, MeshCache& 
 							fallback = "textures\\" + diffPath.substr(kTexGenPbrPrefix.size());
 						else if (diffPath.starts_with(kTexGenPrefix))
 							fallback = "textures\\" + diffPath.substr(kTexGenPrefix.size());
+						else if (diffPath.starts_with(kBakedLodTextures))
+							fallback = "textures\\" + diffPath.substr(kBakedLodTextures.size());
 						if (!fallback.empty() && req.assets && req.assets->stamp(fallback) && meshes.isLoadableTexture(fallback)) {
 							rawDiffuse = fallback;
 							diffPath = fallback;

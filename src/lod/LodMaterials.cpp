@@ -48,11 +48,28 @@ namespace {
 
 bool isLodTexture(std::string_view p)
 {
-	if (p.starts_with("textures\\lodlite\\texgen\\"))
+	if (p.starts_with("textures\\lodlite\\texgen\\") || p.starts_with(kBakedLodTextures))
 		return true;
 	if (p.starts_with(kLodliteTextures))
 		return false;
 	return p.find("\\lod\\") != std::string_view::npos || p.substr(p.find_last_of('\\') + 1).find("lod") != std::string_view::npos;
+}
+
+bool isBakeableLodTexture(std::string_view p)
+{
+	if (!p.ends_with(".dds") || p.starts_with(kLodliteTextures) || !isLodTexture(p))
+		return false;
+	if (p.starts_with("textures\\terrain\\") || p.starts_with("textures\\dyndolod\\lod\\trees\\") || p.starts_with("textures\\actors\\"))
+		return false;
+	return true;
+}
+
+std::string bakedLodTexturePath(const std::string& dest)
+{
+	const std::string p = texturesPath(dest);
+	constexpr std::string_view kTex = "textures\\";
+	const std::string rel = p.starts_with(kTex) ? p.substr(kTex.size()) : p;
+	return std::string(kBakedLodTextures) + rel;
 }
 
 namespace {
@@ -257,55 +274,76 @@ std::vector<nif::Mesh> FullModelMaterials::dress(const std::vector<nif::Mesh>& l
 	const bool fullIsPbr = anyPbr(full);
 	std::set<std::string> pbr;
 	std::set<TexGenTexture> stitched;
+	std::set<std::string> baked;
 	for (auto& m : out) {
 		auto& tex = m.material.textures;
-		if (full && !tex[0].empty()) {
-			const StandIn s = standIn(m, *full);
-			// In order: an alternate texture the game puts on the full shape this one stands for
-			// (swapFor); the full shape's texture where it shows the same one under another path
-			// (replacer, PBR pack; a different file is the LOD author's own: atlas, LOD texture);
-			// a TexGen-stitched LOD texture; the LOD author's texture's PBR counterpart.
-			const int swap = swaps.empty() ? -1 : swapFor(s, swaps);
-			const FullShape* same = s.nameSameTexture ? s.byName : s.byTexture.empty() ? nullptr : s.byTexture.front();
-			if (swap >= 0) {
-				auto [diffuse, normal] = swapTextures(swaps[swap], fullIsPbr);
-				tex[0] = std::move(diffuse);
-				if (!normal.empty())
-					tex[1] = std::move(normal);
-			} else if (same) {
-				tex[0] = same->diffuse;
-				if (!same->normal.empty())
-					tex[1] = same->normal;
-			} else if (const TexGenRule* rule = texGen_ ? texGen_->find(texturesPath(tex[0])) : nullptr; rule && texGenBuildable(*rule, *texGen_, assets_)) {
-				// A LOD texture TexGen stitches from full textures: lodlite stitches it from the
-				// textures this load order shows (the PBR versions when the full model is PBR).
-				const TexGenTexture t{rule->dest, fullIsPbr};
-				tex[0] = texGenTexturePath(t);
-				tex[1] = texGenNormalPath(t);
-				stitched.insert(t);
-			} else if (fullIsPbr && !nif::isPbrTexture(tex[0])) {
-				// The LOD author's own texture (rock LOD on mountainslab02, say): the PBR patcher
-				// gave the full model every texture that has a textures\pbr\ counterpart, so the
-				// LOD takes that counterpart too, or it stands out as the one stock-lit surface.
-				if (auto p = pbrVersion(tex[0])) {
+		if (!tex[0].empty()) {
+			bool matched = false;
+			if (full) {
+				const StandIn s = standIn(m, *full);
+				// In order: an alternate texture the game puts on the full shape this one stands for
+				// (swapFor); the full shape's texture where it shows the same one under another path
+				// (replacer, PBR pack; a different file is the LOD author's own: atlas, LOD texture);
+				// a TexGen-stitched LOD texture; the LOD author's texture's PBR counterpart;
+				// 3D high-to-low UV bake from the full model's active textures.
+				const int swap = swaps.empty() ? -1 : swapFor(s, swaps);
+				const FullShape* same = s.nameSameTexture ? s.byName : s.byTexture.empty() ? nullptr : s.byTexture.front();
+				if (swap >= 0) {
+					auto [diffuse, normal] = swapTextures(swaps[swap], fullIsPbr);
+					tex[0] = std::move(diffuse);
+					if (!normal.empty())
+						tex[1] = std::move(normal);
+					matched = true;
+				} else if (same) {
+					tex[0] = same->diffuse;
+					if (!same->normal.empty())
+						tex[1] = same->normal;
+					// If the "full" model is itself a LOD proxy referencing a textures\lod\* sheet
+					// (e.g. vanilla walled-city backdrop meshes in Tamriel), still let TexGen / baker
+					// re-tone or stitch it instead of keeping the raw vanilla sheet.
+					matched = !isLodTexture(texturesPath(same->diffuse));
+				}
+				// Vertex colours follow the full shape(s) this LOD shape stands for.
+				if (s.byName ? !s.byName->colored : !s.byTexture.empty() && std::ranges::none_of(s.byTexture, &FullShape::colored))
+					m.colors.clear();
+			}
+			if (!matched) {
+				const std::string curDiffuse = texturesPath(tex[0]);
+				if (const TexGenRule* rule = texGen_ ? texGen_->find(curDiffuse) : nullptr; rule && texGenBuildable(*rule, *texGen_, assets_)) {
+					// A LOD texture TexGen stitches from full textures: lodlite stitches it from the
+					// textures this load order shows (the PBR versions when the full model is PBR).
+					const TexGenTexture t{rule->dest, fullIsPbr};
+					tex[0] = texGenTexturePath(t);
+					tex[1] = texGenNormalPath(t);
+					stitched.insert(t);
+				} else if (fullIsPbr && !nif::isPbrTexture(tex[0]) && pbrVersion(tex[0])) {
+					// The LOD author's own texture (rock LOD on mountainslab02, say): the PBR patcher
+					// gave the full model every texture that has a textures\pbr\ counterpart, so the
+					// LOD takes that counterpart too, or it stands out as the one stock-lit surface.
+					auto p = pbrVersion(tex[0]);
 					tex[0] = std::move(p->first);
 					if (!p->second.empty())
 						tex[1] = std::move(p->second);
+				} else if (bakeLodTextures_ && isBakeableLodTexture(curDiffuse) && !m.uvs.empty() && !m.triangles.empty() &&
+					assets_.stamp(curDiffuse) != 0) {
+					// No TexGen stitch rule covers this shipped LOD sheet (e.g. 3D-rendered city,
+					// bridge, Dwemer, stockade, or multi-texture sheets): re-tone it from the load
+					// order's active full-model textures (keeping its shipped normal map intact).
+					tex[0] = bakedLodTexturePath(curDiffuse);
+					baked.insert(curDiffuse);
 				}
 			}
-			// Vertex colours follow the full shape(s) this LOD shape stands for.
-			if (s.byName ? !s.byName->colored : !s.byTexture.empty() && std::ranges::none_of(s.byTexture, &FullShape::colored))
-				m.colors.clear();
 		}
 		if (nif::isPbrTexture(tex[0])) {
 			pbr.insert(texturesPath(tex[0]));
 			tex[0] = pbrLodTexturePath(tex[0]);
 		}
 	}
-	if (!pbr.empty() || !stitched.empty()) {
+	if (!pbr.empty() || !stitched.empty() || !baked.empty()) {
 		std::lock_guard lock(mutex_);
 		pbr_.insert(pbr.begin(), pbr.end());
 		texGenUsed_.insert(stitched.begin(), stitched.end());
+		bakedUsed_.insert(baked.begin(), baked.end());
 	}
 	return out;
 }
@@ -323,7 +361,8 @@ void FullModelMaterials::hashInputs(Fnv& h, const std::vector<nif::Mesh>& lod) c
 		(void)assets_.stamp(explicitNormal.empty() ? normalOf(diffuse) : explicitNormal);
 		const TexGenRule* rule = texGen_ ? texGen_->find(diffuse) : nullptr;
 		const std::string pbr = pbrCounterpart(diffuse);
-		h.add(rule && texGenBuildable(*rule, *texGen_, assets_)).add(assets_.stamp(pbr) != 0).add(assets_.stamp(normalOf(pbr)) != 0);
+		const bool canBake = bakeLodTextures_ && isBakeableLodTexture(diffuse) && !m.uvs.empty() && !m.triangles.empty() && assets_.stamp(diffuse) != 0;
+		h.add(rule && texGenBuildable(*rule, *texGen_, assets_)).add(assets_.stamp(pbr) != 0).add(assets_.stamp(normalOf(pbr)) != 0).add(canBake);
 	}
 }
 
@@ -355,6 +394,16 @@ std::set<TexGenTexture> FullModelMaterials::texGenTextures(const std::set<std::s
 		return texGenUsed_;
 	std::set<TexGenTexture> r;
 	std::ranges::copy_if(texGenUsed_, std::inserter(r, r.end()), [&](const TexGenTexture& t) { return lodTextures->contains(lower(texGenTexturePath(t))); });
+	return r;
+}
+
+std::set<std::string> FullModelMaterials::bakedSources(const std::set<std::string>* lodTextures) const
+{
+	std::lock_guard lock(mutex_);
+	if (!lodTextures)
+		return bakedUsed_;
+	std::set<std::string> r;
+	std::ranges::copy_if(bakedUsed_, std::inserter(r, r.end()), [&](const std::string& s) { return lodTextures->contains(lower(bakedLodTexturePath(s))); });
 	return r;
 }
 
@@ -570,7 +619,7 @@ PbrLodTextureStats writePbrLodTextures(const std::set<std::string>& sources, con
 		for (size_t k = 0; k < img->rgba.size(); k += 4)
 			for (int c = 0; c < 3; ++c)
 				img->rgba[k + c] = lut[img->rgba[k + c]];
-		render::saveDds(*img, dst, {render::DdsFormat::BC7}, gpu);
+		render::saveDds(*img, dst, {.format = render::DdsFormat::BC7, .parallel = false}, gpu);
 		r = {Outcome::Written, {stamp, content}};
 	});
 

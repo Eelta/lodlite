@@ -60,6 +60,7 @@ struct Args {
 	bool clip = true;                   // world: clip object triangles under the terrain (0: A/B baseline)
 	bool atlas = true;                  // world: object LOD atlas (0: every LOD shape keeps its own texture)
 	bool texGen = true;                 // world / chunk: stitch TexGen-rule LOD textures (0: LOD models' own textures)
+	bool bakeLodTextures = true;        // world: 3D high-to-low UV bake un-ruled shipped LOD sheets from active full models
 	bool derive = false;                // rules: derive stitch rules from the shipped copies and compare them with TexGen's
 	fs::path texGenRules;               // TexGen rule folder (default: found through MO2's registered TexGen / DynDOLOD)
 	bool texGenProgram = true;          // world / chunk: the registered programs' rule folders (0: mods' Data\DynDOLOD\ rules only, as without DynDOLOD; --texgen-rules wins)
@@ -72,6 +73,7 @@ struct Args {
 	bool terrainNormalBc5 = false;      // world: store terrain LOD normal maps as BC5 instead of BC1
 	bool terrainForce = false;          // world: rebuild every terrain tile even when its inputs key matches
 	bool seasons = true;                // world: generate seasonal LOD when Seasons of Skyrim is installed (0: disable and prune seasonal files)
+	bool grassLod = true;               // world: generate _LOD0/_LOD1 grass meshes when CS Grass Optimizations is installed (0: disable and prune)
 	bool force = false;                 // world: build even when the inputs match the last complete build
 	bool terrain = false;               // refs: each ref of the area with the terrain height under it
 	bool autoLod = true;                // world / chunk: LOD models simplified from full models for objects that have none
@@ -126,6 +128,7 @@ int impostor(const Args& a);
 int chunk(const Args& a);
 int rules(const Args& a);
 int worldLod(const Args& a);
+int grassLodCmd(const Args& a);
 int pbrCheck(const Args& a);
 int listFolder(const Args& a);
 int scan(const Args& a);

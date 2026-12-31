@@ -119,7 +119,7 @@ class Lodlite(mobase.IPluginTool):
         return "Updates lodlite's distant LOD from the load order before the game starts (and from the Tools menu). SE 1.5.97 / MO2 2.4.4 build."
 
     def version(self) -> mobase.VersionInfo:
-        return mobase.VersionInfo(0, 10, 0, mobase.ReleaseType.ALPHA)
+        return mobase.VersionInfo(0, 11, 1, mobase.ReleaseType.CANDIDATE)
 
     def displayName(self) -> str:
         return "lodlite: Update LOD"
@@ -169,6 +169,11 @@ class Lodlite(mobase.IPluginTool):
             mobase.PluginSetting(
                 "seasons",
                 "Generate seasonal LOD (WIN/SPR/SUM/AUT) automatically when Seasons of Skyrim is installed",
+                True,
+            ),
+            mobase.PluginSetting(
+                "grass_lod",
+                "Generate grass LOD meshes (_LOD0/_LOD1) automatically when Community Shaders Grass Optimizations is installed",
                 True,
             ),
             mobase.PluginSetting(
@@ -407,6 +412,8 @@ class Lodlite(mobase.IPluginTool):
             args += ["--map-lod32", "1"]
         if not self._bool_setting("seasons", True):
             args += ["--seasons", "0"]
+        if not self._bool_setting("grass_lod", True):
+            args += ["--grass-lod", "0"]
         exclude_worlds = str(self._setting("exclude_worlds") or "").strip()
         if exclude_worlds:
             args += ["--exclude-worlds", exclude_worlds]

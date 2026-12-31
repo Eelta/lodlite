@@ -1,5 +1,6 @@
 #include "Cli.h"
 #include "BosSwaps.h"
+#include "GrassLod.h"
 #include "ObjectChunk.h"
 #include "PluginKey.h"
 #include "Seasons.h"
@@ -23,6 +24,8 @@
 #include "vfs/TrackingAssetSource.h"
 #include "world/Builder.h"
 #include "TerrainLod.h"
+#include "WorldInputs.h"
+#include "util/Hash.h"
 #include "world/Terrain.h"
 #include "world/TerrainLayers.h"
 
@@ -148,6 +151,7 @@ namespace {
 			cfg.largeRefs = a.largeRefs;
 			cfg.autoLod.enabled = a.autoLod;
 			cfg.lodPickFit = a.lodPickFit;
+			cfg.bakeLodTextures = a.bakeLodTextures;
 			terrainCfg.threads = a.threads;
 			terrainCfg.bake.vertexColorStrength = a.terrainVertexColors ? 1.0f : 0.0f;
 			if (a.terrainTextureSize > 0) {
@@ -200,6 +204,12 @@ namespace {
 				std::println("Seasons of Skyrim: detected but disabled ({})", a.seasons ? "Season Type = 0" : "--seasons 0");
 			std::println("inputs: {} plugins, {} loose files in {} folders, {} archives ({:.1f} s: plugins {:.1f}, file index {:.1f}, TexGen rules {:.1f})", names.size(),
 				assets.looseCount(), mo2.searchOrder().size(), assets.archiveCount(), secondsSince(t0), tPlugins, tIndex - tPlugins, secondsSince(t0) - tIndex);
+			// Inactive terrain LOD generation plugin (SSE-Terrain-Tamriel(-Extend).esm): read for Tamriel terrain only.
+			if (const auto t = mo2.terrainOnlyPlugin()) {
+				terrainOnlyName = t->first;
+				terrainOnlyStamp = assets.stamp(t->first);
+				std::println("terrain only (not active in game): {}", terrainOnlyName);
+			}
 		}
 
 		// --world all: every world with a LODSettings file and its own LOD (lod/WorldSelection);
@@ -252,6 +262,8 @@ namespace {
 			auto p = sharedKeyParts;
 			p.plugins = pluginKey.keyForWorld(world);
 			p.seasons = seasonsKey.keyForWorld(world);
+			if (!terrainOnlyName.empty() && iequals(world, "Tamriel"))
+				p.terrain = Fnv{}.add(p.terrain).str(vfs::normalizePath(terrainOnlyName)).add(terrainOnlyStamp).h;
 			return p;
 		}
 
@@ -306,7 +318,7 @@ namespace {
 			std::println("terrain: {} cells with heights ({:.1f} s)", terrain.cells(), secondsSince(tt));
 			const auto activeSeasons = p.seasons.activeSeasonsForWorld(world);
 			vfs::TrackingAssetSource tracker(assets);
-			lod::WorldSeasonShare worldShare(p.model, tracker, texGen ? &*texGen : nullptr, pbr.get(), &cfg.autoLod);
+			lod::WorldSeasonShare worldShare(p.model, tracker, texGen ? &*texGen : nullptr, pbr.get(), &cfg.autoLod, cfg.bakeLodTextures);
 			lod::WorldLodInputs in{&p.model, worldId, &p.lodModels, &tracker, p.impostors ? &*p.impostors : nullptr, p.gpu.get(), a.out};
 			if (a.clip)
 				in.terrain = &terrain;
@@ -317,6 +329,8 @@ namespace {
 			in.settings = settings.value_or(lod::LodSettings{});
 			in.activeSeasons = activeSeasons;
 			in.seasonShare = &worldShare;
+			in.bakedPairs = &p.bakedPairs;
+			in.rawAssets = &assets;
 			auto st = lod::buildWorldLod(in, cfg, [](const std::string& s) { std::println("{}", s); });
 
 			if (p.impostors) {
@@ -348,6 +362,11 @@ namespace {
 			std::println("stitched LOD textures: {} written, {} unchanged, {} failed{}", st.texGenTextures.written, st.texGenTextures.unchanged,
 				st.texGenTextures.failed,
 				st.texGenTextures.failedPaths.empty() ? "" : ", e.g. " + st.texGenTextures.failedPaths.front());
+		if (cfg.bakeLodTextures && (st.bakedTextures.written || st.bakedTextures.unchanged || st.bakedTextures.failed))
+			std::println("baked 3D LOD textures: {} written{}, {} unchanged, {} failed{}", st.bakedTextures.written,
+				st.bakedTextures.fallbackOnly ? std::format(" ({} shipped fallback)", st.bakedTextures.fallbackOnly) : std::string{},
+				st.bakedTextures.unchanged, st.bakedTextures.failed,
+				st.bakedTextures.failedPaths.empty() ? "" : ", e.g. " + st.bakedTextures.failedPaths.front());
 		std::println("tiling LOD textures (<= {}px): {} written ({} mip-sliced, {} re-encoded), {} unchanged, {} failed{}",
 			lod::kMaxTilingLodTextureSize, st.tilingTextures.written, st.tilingTextures.sliced, st.tilingTextures.reencoded,
 			st.tilingTextures.unchanged, st.tilingTextures.failed,
@@ -562,6 +581,32 @@ namespace {
 				cli::printLodFitPicks(parts_->lodModels);
 		}
 
+		void updateGrassLod()
+		{
+			if (!a.grassLod) {
+				if (const size_t removed = lod::removeGrassLod(a.out); removed > 0)
+					std::println("grass LOD disabled: {} file{} removed", removed, removed == 1 ? "" : "s");
+				return;
+			}
+			const auto s = lod::buildGrassLod(files, assets, a.out, a.force);
+			if (!s.detected) {
+				if (s.removed > 0)
+					std::println("grass LOD: Grass Optimizations not installed, {} stale file{} removed", s.removed, s.removed == 1 ? "" : "s");
+				return;
+			}
+			if (s.upToDate) {
+				std::println("grass LOD (Grass Optimizations): current ({} models, {} _LOD0, {} _LOD1; {:.2f} s)",
+					s.totalModels, s.keptLod0, s.keptLod1, s.seconds);
+			} else if (s.sourceTris > 0) {
+				std::println("grass LOD (Grass Optimizations): {} models ({} _LOD0 built, {} _LOD1 built, {} kept, {} shipped, {} small, {} removed; tris {} -> {} / {}; {:.2f} s)",
+					s.totalModels, s.builtLod0, s.builtLod1, s.keptLod0 + s.keptLod1, s.shippedLod0 + s.shippedLod1,
+					s.skippedSmall, s.removed, s.sourceTris, s.lod0Tris, s.lod1Tris, s.seconds);
+			} else {
+				std::println("grass LOD (Grass Optimizations): {} models ({} kept, {} shipped, {} small, {} removed; {:.2f} s)",
+					s.totalModels, s.keptLod0 + s.keptLod1, s.shippedLod0 + s.shippedLod1, s.skippedSmall, s.removed, s.seconds);
+			}
+		}
+
 		double seconds() const { return secondsSince(t0); }
 		bool modifiedOutputs() const { return builtAny_ || removedAny_; }
 
@@ -589,6 +634,7 @@ namespace {
 			lod::SeasonsData seasons;
 			lod::LodModelIndex lodModels;
 			lod::DynamicModelIndex dynamicModels;
+			lod::BakedPairIndex bakedPairs;
 			// The GPU also compresses the PBR LOD texture copies (BC7 on the CPU takes minutes per texture), so it exists even without trees.
 			std::unique_ptr<render::Gpu> gpu;
 			std::optional<lod::TreeImpostorCache> impostors;
@@ -670,6 +716,9 @@ namespace {
 						parts_->seasons.synthesizedWinterAuto ? " (synthesized winter auto-swaps)" : "",
 						parts_->seasons.winterSnowAvailable ? "on" : "off");
 				}
+				const size_t probsBefore = problems.size();
+				if (const auto added = addTerrainOnlyPlugin(parts_->lo, mo2, &problems); added.empty() && !terrainOnlyName.empty() && problems.size() > probsBefore)
+					std::println("warning: {}", problems.back());
 			}
 			return *parts_;
 		}
@@ -695,6 +744,8 @@ namespace {
 		std::string sharedOutputsReason;
 		lod::WorldLodKeyParts sharedKeyParts;
 		uint64_t sharedKey = 0;  // inputs every world's key starts from (lod::worldLodSharedKey)
+		std::string terrainOnlyName;
+		uint64_t terrainOnlyStamp = 0;
 		bool builtAny_ = false;
 		bool removedAny_ = false;
 		bool formsUpdated_ = false;
@@ -729,13 +780,22 @@ int worldLod(const Args& a)
 	if (!failed)
 		run.refreshUpToDateMarks(worlds, reasons);
 	if (run.modifiedOutputs()) {
-		if (const auto un = lod::removeUnusedLodTextures(a.out); un.pbr || un.texGen || un.tiling || un.opaqueTiling)
-			std::println("LOD textures no chunk points at any more: {} PBR albedo copies, {} stitched textures, {} tiling copies, {} opaque tiling copies removed",
-				un.pbr, un.texGen, un.tiling, un.opaqueTiling);
+		if (const auto un = lod::removeUnusedLodTextures(a.out); un.pbr || un.texGen || un.baked || un.tiling || un.opaqueTiling)
+			std::println("LOD textures no chunk points at any more: {} PBR albedo copies, {} stitched textures, {} baked textures, {} tiling copies, {} opaque tiling copies removed",
+				un.pbr, un.texGen, un.baked, un.tiling, un.opaqueTiling);
+	}
+	// Fork adaptation (terrain-only): a terrain-only build owns only terrain LOD files, so it
+	// neither generates CS Grass Optimizations grass meshes nor keeps stale ones; the dedicated
+	// 'grasslod' command (or a normal build) generates them. Normal builds run upstream's pass.
+	if (!a.terrainOnly) {
+		run.updateGrassLod();
+	} else {
+		if (const size_t removed = lod::removeGrassLod(a.out); removed > 0)
+			std::println("terrain-only: removed {} stale grass LOD file{}", removed, removed == 1 ? "" : "s");
 	}
 	if (a.terrainOnly && !hasObjectManifests(a.out)) {
 		std::error_code ec;
-		for (const char* rel : {"lodlite\\pbrlod.manifest", "lodlite\\tiling.manifest", "lodlite\\texgen.manifest", "textures\\lodlite\\flat_n.dds"}) {
+		for (const char* rel : {"lodlite\\pbrlod.manifest", "lodlite\\tiling.manifest", "lodlite\\texgen.manifest", "lodlite\\baked.manifest", "textures\\lodlite\\flat_n.dds"}) {
 			if (fs::remove(pathBelow(a.out, rel), ec))
 				std::println("terrain-only: removed object-only shared file {}", rel);
 		}

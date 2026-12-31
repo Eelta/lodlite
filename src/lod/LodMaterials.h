@@ -58,11 +58,17 @@ std::array<uint8_t, 256> pbrLodLut(const PbrLodTone& tone);
 std::string pbrLodToneTag(const PbrLodTone& tone);
 uint64_t pbrLodToneKey(const PbrLodTone& tone);
 
-// The folder of the textures lodlite generates (PBR copies, stitched TexGen textures, atlases).
+// The folder of the textures lodlite generates (PBR copies, stitched TexGen textures, baked 3D LOD textures, atlases).
 inline constexpr std::string_view kLodliteTextures = "textures\\lodlite\\";
-// Made for LOD: a LOD folder or "lod" in the file name, and lodlite's stitched TexGen copies.
+inline constexpr std::string_view kBakedLodTextures = "textures\\lodlite\\baked\\";
+// Made for LOD: a LOD folder or "lod" in the file name, and lodlite's stitched/baked LOD copies.
 // lodlite's PBR copies (textures\lodlite\pbr\) are full-model textures.
 bool isLodTexture(std::string_view dataPath);
+// True when dataPath is a shipped LOD sheet eligible for 3D high-to-low UV baking when no
+// TexGen stitch rule covers it (not terrain, not tree trunks, not actors, not already lodlite output).
+bool isBakeableLodTexture(std::string_view dataPath);
+// textures\lod\x.dds -> textures\lodlite\baked\lod\x.dds.
+std::string bakedLodTexturePath(const std::string& dest);
 
 // Normal map of LOD shapes whose model names none (an empty slot can crash the LOD shader):
 // flat (0, 0, 1) in tangent space. The atlas paints an empty or unreadable normal the same.
@@ -104,8 +110,10 @@ class FullModelMaterials {
 public:
 	// texGen: TexGen's rules; LOD textures they stitch are rebuilt from the current textures (TexGenTextures).
 	// pbr: PGLite's TruePBR rules, applied to full models as the game loads them (null: the files as they are).
-	explicit FullModelMaterials(const vfs::AssetSource& assets, const TexGenRules* texGen = nullptr, const PbrPatcher* pbr = nullptr) :
-		assets_(assets), texGen_(texGen), pbrPatcher_(pbr) {}
+	// bakeLodTextures: 3D high-to-low UV bake un-ruled LOD texture sheets from full models (LodTextureBaker).
+	explicit FullModelMaterials(const vfs::AssetSource& assets, const TexGenRules* texGen = nullptr, const PbrPatcher* pbr = nullptr,
+		bool bakeLodTextures = true) :
+		assets_(assets), texGen_(texGen), pbrPatcher_(pbr), bakeLodTextures_(bakeLodTextures) {}
 
 	// The LOD model's shapes with the full model's textures and vertex-colour rule applied.
 	// fullModel: MODL path (with or without meshes\). swaps: the base's alternate textures
@@ -135,6 +143,9 @@ public:
 	std::set<std::string> pbrSources(const std::set<std::string>* lodTextures = nullptr) const;
 	// TexGen-rule LOD textures dressed shapes point at; they must be written (writeTexGenTextures).
 	std::set<TexGenTexture> texGenTextures(const std::set<std::string>* lodTextures = nullptr) const;
+	// Shipped LOD texture sheets (source Data paths) redirected to textures\lodlite\baked\...
+	// for 3D high-to-low UV baking (writeBakedLodTextures).
+	std::set<std::string> bakedSources(const std::set<std::string>* lodTextures = nullptr) const;
 
 private:
 	struct FullShape {
@@ -161,10 +172,12 @@ private:
 	const vfs::AssetSource& assets_;
 	const TexGenRules* texGen_;
 	const PbrPatcher* pbrPatcher_;
+	bool bakeLodTextures_ = true;
 	mutable std::mutex mutex_;
 	std::map<std::string, std::optional<std::vector<FullShape>>> full_;  // node-based: entries never move
 	std::set<std::string> pbr_;
 	std::set<TexGenTexture> texGenUsed_;
+	std::set<std::string> bakedUsed_;
 };
 
 struct PbrLodTextureStats {

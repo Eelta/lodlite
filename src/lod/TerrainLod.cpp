@@ -310,8 +310,8 @@ TerrainLodStats buildTerrainLod(const TerrainLodInputs& in, const fs::path& out,
 		if (!tex)
 			return;
 		const auto normalFormat = cfg.normalBc5 ? render::DdsFormat::BC5 : render::DdsFormat::BC1;
-		replaceFile(pathBelow(out, files[1]), render::encodeDds(tex->diffuse, {.format = render::DdsFormat::BC1, .linearLightMips = true}));
-		replaceFile(pathBelow(out, files[2]), render::encodeDds(tex->normal, {.format = normalFormat}));
+		replaceFile(pathBelow(out, files[1]), render::encodeDds(tex->diffuse, {.format = render::DdsFormat::BC1, .linearLightMips = true, .parallel = false}));
+		replaceFile(pathBelow(out, files[2]), render::encodeDds(tex->normal, {.format = normalFormat, .parallel = false}));
 		replaceFile(pathBelow(out, files[0]), writeTerrainTile(*tile, in.world, n.level, n.x, n.y, in.season));
 		keys[i] = key;
 		built[i] = 1;

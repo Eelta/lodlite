@@ -127,9 +127,11 @@ namespace {
 				}
 			}
 			if (!done) {
-				const TEX_COMPRESS_FLAGS cpuFlags = format == DdsFormat::BC7
-					? (TEX_COMPRESS_BC7_QUICK | TEX_COMPRESS_PARALLEL)
-					: TEX_COMPRESS_PARALLEL;
+				TEX_COMPRESS_FLAGS cpuFlags = format == DdsFormat::BC7
+					? TEX_COMPRESS_BC7_QUICK
+					: TEX_COMPRESS_DEFAULT;
+				if (options.parallel)
+					cpuFlags |= TEX_COMPRESS_PARALLEL;
 				check(Compress(mips.GetImages(), mips.GetImageCount(), mips.GetMetadata(), f, cpuFlags, TEX_THRESHOLD_DEFAULT, out),
 					"Compress");
 			}
@@ -371,7 +373,7 @@ std::optional<DownscaledDds> downscaleDdsToMax(const std::vector<uint8_t>& bytes
 		return std::nullopt;
 	while (decoded->width > maxSize || decoded->height > maxSize)
 		*decoded = halve(*decoded);
-	return DownscaledDds{encodeDds(*decoded, {DdsFormat::BC7, 0.0f, IsSRGB(meta.format)}, gpu), false};
+	return DownscaledDds{encodeDds(*decoded, {.format = DdsFormat::BC7, .linearLightMips = IsSRGB(meta.format), .parallel = false}, gpu), false};
 }
 
 std::optional<DownscaledDds> makeOpaqueLodDds(const std::vector<uint8_t>& bytes, uint32_t maxSize, Gpu* gpu,
@@ -390,7 +392,7 @@ std::optional<DownscaledDds> makeOpaqueLodDds(const std::vector<uint8_t>& bytes,
 				decoded->rgba[k + c] = (*rgbLut)[decoded->rgba[k + c]];
 		decoded->rgba[k + 3] = 255;
 	}
-	return DownscaledDds{encodeDds(*decoded, {DdsFormat::BC7}, gpu), false};
+	return DownscaledDds{encodeDds(*decoded, {.format = DdsFormat::BC7, .parallel = false}, gpu), false};
 }
 
 }

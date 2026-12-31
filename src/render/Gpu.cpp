@@ -99,6 +99,12 @@ std::unique_ptr<Gpu> Gpu::create()
 		}
 	}
 
+	// Lower GPU thread priority so sustained BC7 compute dispatches yield to Windows DWM
+	// (keeping mouse/desktop responsive) while still saturating an idle GPU.
+	ComPtr<IDXGIDevice> dxgiPrio;
+	if (SUCCEEDED(impl->device.As(&dxgiPrio)))
+		dxgiPrio->SetGPUThreadPriority(-4);
+
 	return std::unique_ptr<Gpu>(new Gpu(std::move(impl)));
 }
 
